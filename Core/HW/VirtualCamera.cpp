@@ -56,6 +56,11 @@ constexpr float TWIST_SPEED = 120.0f * DEG;
 constexpr float DIST_MIN = 0.45f, DIST_MAX = 2.0f, DIST_SPEED = 0.8f;  // multiples of the default
 constexpr float HAND_SPEED = 0.15f;              // metres per second, full stick
 constexpr float HAND_REACH = 0.11f;              // how far from the card centre the hand can go
+// A slap: the hand comes down from above the table, close to the camera, and lifts away again.
+constexpr float HAND_HIGH = 0.17f;               // where a slap starts, above the table
+constexpr float HAND_LOW = 0.012f;               // resting on the creature
+constexpr float SLAP_TIME = 0.12f, LIFT_TIME = 0.15f;
+constexpr float MOUSE_REACH = 0.25f;
 
 // The colours Invizimals tunes to, from its own reference swatches (as the PSP camera saw them):
 // desert, ice, jungle, ocean, volcano, rock, light blue, orange, purple, pink.
@@ -74,11 +79,20 @@ struct View {
 	bool hand = false;
 	float handX = 0.0f, handZ = 0.0f;        // fingertip on the table, relative to the card
 	float handTime = 0.0f;
+	// The mouse hand.
+	bool mouseHand = false;
+	float slapTime = 0.0f, liftTime = 0.0f;
+	bool lifting = false;
+	uint32_t clicks = 0;
+	float ptrX = 0.5f, ptrY = 0.5f;
 };
 
 std::mutex g_viewMutex;
 View g_view;
 std::atomic<bool> g_keys[(int)Key::COUNT];
+std::atomic<bool> g_pointerDown{ false };
+std::atomic<uint32_t> g_pointerClicks{ 0 };  // counts presses, so a click between two frames still slaps
+std::atomic<float> g_pointerX{ 0.5f }, g_pointerY{ 0.5f };
 
 inline float Approach(float v, float target, float step) {
 	return v < target ? std::min(v + step, target) : std::max(v - step, target);
@@ -341,6 +355,30 @@ void UpdateView(uint64_t timeUs) {
 		}
 	}
 
+	// The mouse hand: a click slaps, holding keeps it on the table where the pointer is.
+	const uint32_t clicks = g_pointerClicks.load();
+	if (clicks != v.clicks) {
+		v.clicks = clicks;
+		v.mouseHand = true;
+		v.slapTime = 0.0f;
+		v.lifting = false;
+		v.liftTime = 0.0f;
+	}
+	if (v.mouseHand) {
+		v.ptrX = g_pointerX.load();
+		v.ptrY = g_pointerY.load();
+		v.slapTime += dt;
+		if (!v.lifting && !g_pointerDown.load() && v.slapTime >= SLAP_TIME) {
+			v.lifting = true;
+		}
+		if (v.lifting) {
+			v.liftTime += dt;
+			if (v.liftTime >= LIFT_TIME) {
+				v.mouseHand = false;
+			}
+		}
+	}
+
 	const float twistTarget = (key(Key::TWIST_LEFT) ? -TWIST_MAX : 0.0f) + (key(Key::TWIST_RIGHT) ? TWIST_MAX : 0.0f);
 	v.twist = Approach(v.twist, twistTarget, TWIST_SPEED * dt);
 	if (key(Key::CLOSER)) v.dist = std::max(DIST_MIN, v.dist - DIST_SPEED * dt);
@@ -357,6 +395,22 @@ void SetKey(Key key, bool down) {
 	if ((int)key >= 0 && key < Key::COUNT) {
 		g_keys[(int)key] = down;
 	}
+}
+
+void PointerDown(float x, float y) {
+	g_pointerX = std::clamp(x, 0.0f, 1.0f);
+	g_pointerY = std::clamp(y, 0.0f, 1.0f);
+	g_pointerDown = true;
+	g_pointerClicks++;
+}
+
+void PointerMove(float x, float y) {
+	g_pointerX = std::clamp(x, 0.0f, 1.0f);
+	g_pointerY = std::clamp(y, 0.0f, 1.0f);
+}
+
+void PointerUp() {
+	g_pointerDown = false;
 }
 
 void Reset() {
@@ -397,14 +451,41 @@ bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vecto
 	ux = ux * ct - rx * st; uy = uy * ct - ry * st; uz = uz * ct - rz * st;
 	rx = rx2; ry = ry2; rz = rz2;
 
-	// The hand taps up and down and wiggles a little, as a hand tickling the creature would.
+	const float tanH = std::tan(H_FOV * 0.5f);
+	const float tanV = tanH * height / width;
+
+	// The hand taps up and down and wiggles a little, as a hand tickling the creature would. It
+	// first comes down from above, like a slap.
 	f.hand = v.hand;
 	f.hx = v.handX + 0.018f * std::sin(v.handTime * 2.0f * PI * 4.0f);
 	f.hz = v.handZ;
 	f.hy = 0.022f + 0.018f * (0.5f + 0.5f * std::sin(v.handTime * 2.0f * PI * 3.0f));
-
-	const float tanH = std::tan(H_FOV * 0.5f);
-	const float tanV = tanH * height / width;
+	if (v.handTime < SLAP_TIME) {
+		const float k = 1.0f - v.handTime / SLAP_TIME;
+		f.hy += (HAND_HIGH - f.hy) * k * k;
+	}
+	if (v.mouseHand) {
+		// Speeding up as it falls, then lifting away.
+		float hy;
+		if (v.lifting) {
+			const float k = std::min(1.0f, v.liftTime / LIFT_TIME);
+			hy = HAND_LOW + (HAND_HIGH - HAND_LOW) * k;
+		} else {
+			const float k = std::min(1.0f, v.slapTime / SLAP_TIME);
+			hy = HAND_HIGH + (HAND_LOW - HAND_HIGH) * k * k;
+		}
+		// The palm goes where the pointer is, on the hand's own height (the fingertip is 8 cm on).
+		const float ox = (v.ptrX * 2.0f - 1.0f) * tanH;
+		const float oy = (1.0f - v.ptrY * 2.0f) * tanV;
+		const float dx = fx + rx * ox + ux * oy, dy = fy + ry * ox + uy * oy, dz = fz + rz * ox + uz * oy;
+		if (dy < 0.0f && hy < f.py) {
+			const float t = (hy - f.py) / dy;
+			f.hand = true;
+			f.hx = std::clamp(f.px + dx * t, -MOUSE_REACH, MOUSE_REACH);
+			f.hz = std::clamp(f.pz + dz * t - 0.08f, -MOUSE_REACH, MOUSE_REACH);
+			f.hy = hy;
+		}
+	}
 
 	std::vector<uint8_t> rgb(width * height * 3);
 	const uint32_t frameSeed = (uint32_t)(timeUs / 33333);

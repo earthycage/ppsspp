@@ -27,6 +27,8 @@
 // Controls (all mappable in Control mapping):
 //  - Right analog stick: look around the room (pull back down to return to the card).
 //  - "Virtual camera: hand" (hold): your hand appears over the card; the right stick moves it.
+//  - Mouse: clicking on the game screen slaps a hand down on that spot; holding the button and
+//    moving the mouse drags the hand over the table (tickling); releasing lifts it away.
 //  - "Virtual camera: tilt" (hold): the right stick tilts the PSP around the card.
 //  - "Virtual camera: twist left/right" (hold): rotates the PSP, springing back on release.
 //  - "Virtual camera: closer/farther" (hold): moves the PSP towards or away from the card.
@@ -55,6 +57,11 @@ bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vecto
 
 // From the control mapper: one of the virtual camera keys went down or up.
 void SetKey(Key key, bool down);
+
+// From the mouse, in 0..1 across and down the game screen. Down starts a slap at that point.
+void PointerDown(float x, float y);
+void PointerMove(float x, float y);
+void PointerUp();
 
 // Starts the view facing the card again (on a new capture).
 void Reset();

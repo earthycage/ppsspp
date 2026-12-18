@@ -1341,6 +1341,26 @@ bool EmuScreen::touch(const TouchInput &touch) {
 		}
 	}
 
+	// The virtual camera's hand follows the mouse over the game: the left button slaps.
+	if (VirtualCamera::IsSelected() && (touch.flags & TouchInputFlags::MOUSE)) {
+		const Bounds screen = PSPScreenBounds();
+		if (screen.w > 0.0f && screen.h > 0.0f) {
+			const float nx = (touch.x - screen.x) / screen.w;
+			const float ny = (touch.y - screen.y) / screen.h;
+			const bool inside = nx >= 0.0f && nx <= 1.0f && ny >= 0.0f && ny <= 1.0f;
+			if (touch.flags & TouchInputFlags::DOWN) {
+				if ((touch.buttons & 1) && inside) {
+					VirtualCamera::PointerDown(nx, ny);
+				}
+			} else if (touch.flags & TouchInputFlags::MOVE) {
+				VirtualCamera::PointerMove(nx, ny);
+			}
+			if ((touch.flags & TouchInputFlags::UP) && (touch.buttons & 1)) {
+				VirtualCamera::PointerUp();
+			}
+		}
+	}
+
 	if (g_Config.bMouseControl && !(touch.flags & TouchInputFlags::UP) && (touch.flags & TouchInputFlags::MOUSE)) {
 		// don't do anything as the mouse pointer is hidden in this case.
 		// But we let touch-up events through to avoid getting stuck if the user toggles mouse control.
