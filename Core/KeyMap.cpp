@@ -518,6 +518,13 @@ const KeyMap_IntStrPair psp_button_names[] = {
 	{VIRTKEY_MUTE_TOGGLE, "Mute toggle"},
 	{VIRTKEY_CREATE_FRAME_DUMP, "Create frame dump"},
 
+	{VIRTKEY_VCAM_HAND, "Virtual camera: hand"},
+	{VIRTKEY_VCAM_TILT, "Virtual camera: tilt"},
+	{VIRTKEY_VCAM_TWIST_LEFT, "Virtual camera: twist left"},
+	{VIRTKEY_VCAM_TWIST_RIGHT, "Virtual camera: twist right"},
+	{VIRTKEY_VCAM_CLOSER, "Virtual camera: closer"},
+	{VIRTKEY_VCAM_FARTHER, "Virtual camera: farther"},
+
 #ifdef OPENXR
 	{VIRTKEY_VR_CAMERA_ADJUST, "VR camera adjust"},
 	{VIRTKEY_VR_CAMERA_RESET, "VR camera reset"},

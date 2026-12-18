@@ -67,6 +67,7 @@ using namespace std::placeholders;
 #include "GPU/GPUCommon.h"
 #include "Core/MIPS/MIPS.h"
 #include "Core/HLE/sceCtrl.h"
+#include "Core/HW/VirtualCamera.h"
 #include "Core/HLE/sceKernelThread.h"
 #include "Core/HLE/sceSas.h"
 #include "Core/HLE/sceNet.h"
@@ -922,6 +923,15 @@ void EmuScreen::ProcessVKey(VirtKey virtKey, bool down) {
 				OpenChat(true);
 			}
 		}
+		break;
+
+	case VIRTKEY_VCAM_HAND:
+	case VIRTKEY_VCAM_TILT:
+	case VIRTKEY_VCAM_TWIST_LEFT:
+	case VIRTKEY_VCAM_TWIST_RIGHT:
+	case VIRTKEY_VCAM_CLOSER:
+	case VIRTKEY_VCAM_FARTHER:
+		VirtualCamera::SetKey((VirtualCamera::Key)(virtKey - VIRTKEY_VCAM_HAND), down);
 		break;
 
 	case VIRTKEY_AXIS_SWAP_TOGGLE:

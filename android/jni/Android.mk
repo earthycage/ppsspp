@@ -670,6 +670,7 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/HW/AsyncIOManager.cpp \
   $(SRC)/Core/HW/BufferQueue.cpp \
   $(SRC)/Core/HW/Camera.cpp \
+  $(SRC)/Core/HW/VirtualCamera.cpp \
   $(SRC)/Core/HW/Display.cpp \
   $(SRC)/Core/HW/GpioMMIO.cpp \
   $(SRC)/Core/HW/MMIO.cpp \

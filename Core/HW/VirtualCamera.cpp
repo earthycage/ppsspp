@@ -1,0 +1,447 @@
+// Copyright (c) 2026- PPSSPP Project.
+
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 2.0 or later versions.
+
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License 2.0 for more details.
+
+// A copy of the GPL 2.0 should have been included with the program.
+// If not, see http://www.gnu.org/licenses/
+
+// Official git repository and contact information can be found at
+// https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <atomic>
+#include <mutex>
+#include <cstdlib>
+#include <string>
+
+#include "Core/HW/VirtualCamera.h"
+#include "Core/Config.h"
+#include "Core/HLE/sceCtrl.h"
+#include "Core/HLE/sceUsbCam.h"
+#include "ext/jpge/jpge.h"
+
+namespace VirtualCamera {
+
+const char *const DEVICE_NAME = "Virtual camera (AR trap card)";
+
+namespace {
+
+constexpr float PI = 3.14159265f;
+constexpr float DEG = PI / 180.0f;
+
+// The room, in metres. Y is up, the table top is y = 0 and the card lies at the origin, with the
+// player sitting towards +z. By default the PSP is held where a player would hold it: about 24 cm
+// above the table and 19 cm back from the card, looking down at it.
+constexpr float BASE_HEIGHT = 0.24f, BASE_BACK = 0.19f;
+constexpr float CARD_HALF = 0.062f;   // half the card's width (star tip to tip ~12 cm)
+constexpr float ROOM_HALF = 1.6f;     // walls at +-1.6 m
+constexpr float ROOM_TOP = 2.2f;
+constexpr float H_FOV = 58.0f * DEG;  // about the PSP camera's
+
+constexpr float LOOK_YAW_SPEED = 100.0f * DEG;   // per second, full stick
+constexpr float LOOK_PITCH_SPEED = 70.0f * DEG;
+constexpr float MAX_LOOK_UP = 80.0f * DEG;       // from the card to a bit above the horizon
+constexpr float TILT_RANGE = 35.0f * DEG;        // how far the tilt control leans the PSP
+constexpr float TWIST_MAX = 50.0f * DEG;
+constexpr float TWIST_SPEED = 120.0f * DEG;
+constexpr float DIST_MIN = 0.45f, DIST_MAX = 2.0f, DIST_SPEED = 0.8f;  // multiples of the default
+constexpr float HAND_SPEED = 0.15f;              // metres per second, full stick
+constexpr float HAND_REACH = 0.11f;              // how far from the card centre the hand can go
+
+// The colours Invizimals tunes to, from its own reference swatches (as the PSP camera saw them):
+// desert, ice, jungle, ocean, volcano, rock, light blue, orange, purple, pink.
+const uint8_t PANEL_COLORS[10][3] = {
+	{196, 189, 61}, {181, 182, 174}, {70, 158, 18}, {57, 80, 131}, {167, 54, 75},
+	{138, 73, 36}, {95, 170, 180}, {174, 138, 102}, {154, 98, 141}, {182, 108, 137},
+};
+
+struct View {
+	bool valid = false;
+	uint64_t lastUs = 0;
+	float lookYaw = 0.0f, lookPitch = 0.0f;  // looking away from the card, 0/0 = at it
+	float tiltYaw = 0.0f, tiltPitch = 0.0f;  // PSP leaned around the card
+	float twist = 0.0f;                      // roll
+	float dist = 1.0f;                       // distance, times the default
+	bool hand = false;
+	float handX = 0.0f, handZ = 0.0f;        // fingertip on the table, relative to the card
+	float handTime = 0.0f;
+};
+
+std::mutex g_viewMutex;
+View g_view;
+std::atomic<bool> g_keys[(int)Key::COUNT];
+
+inline float Approach(float v, float target, float step) {
+	return v < target ? std::min(v + step, target) : std::max(v - step, target);
+}
+
+inline uint32_t Hash(uint32_t x) {
+	x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16;
+	return x;
+}
+
+// Value noise in [0,1), for surfaces that aren't perfectly flat colour.
+inline float Grain(float u, float v, float scale) {
+	int iu = (int)std::floor(u * scale), iv = (int)std::floor(v * scale);
+	return (Hash((uint32_t)iu * 73856093u ^ (uint32_t)iv * 19349663u) & 0xFFFF) / 65536.0f;
+}
+
+// The trap card in its own coordinates: x right, y towards the player, both -1..1 across the card.
+// A white eight-point star (a square and a diamond), a thick black square frame with a white
+// centre, and a small black diamond on the player's side that tells the game which way is up.
+// Returns 0 for "not card", 1 white, 2 black.
+int CardSample(float x, float y) {
+	const float ax = std::fabs(x), ay = std::fabs(y);
+	const bool body = (ax <= 0.62f && ay <= 0.62f) || (ax + ay <= 0.94f);
+	if (!body) {
+		return 0;
+	}
+	if (ax <= 0.46f && ay <= 0.46f && !(ax < 0.25f && ay < 0.25f)) {
+		return 2;
+	}
+	if (std::fabs(x) + std::fabs(y - 0.67f) <= 0.084f) {
+		return 2;
+	}
+	return 1;
+}
+
+// This frame's camera and hand.
+struct Frame {
+	float px, py, pz;      // camera position
+	bool hand;
+	float hx, hy, hz;      // fingertip position
+};
+
+// Whether (x, z), on the hand's plane, is on the hand: palm down, fingers pointing away from the
+// player with the index fingertip at (hx, hz).
+bool OnHand(const Frame &f, float x, float z) {
+	// Left of the card the hand is mirrored, so it always reaches in from the outside.
+	const float u = f.hx < 0.0f ? x - f.hx : f.hx - x;  // across the hand, + towards the card
+	const float v = z - f.hz;            // along the hand, + back towards the wrist
+	// Index finger, then the others shorter and to the right, then the palm and wrist.
+	// Pointing with the index and middle fingers; the other two are curled under the palm.
+	const float fu[2] = { 0.0f, -0.017f };
+	const float fstart[2] = { 0.0f, 0.004f };
+	for (int i = 0; i < 2; i++) {
+		if (std::fabs(u - fu[i]) < 0.0075f && v > fstart[i] && v < 0.075f) {
+			return true;
+		}
+	}
+	const float pu = (u + 0.024f) / 0.034f, pv = (v - 0.095f) / 0.040f;
+	if (pu * pu + pv * pv <= 1.0f) {
+		return true;
+	}
+	const float tu = (u - 0.018f) / 0.010f, tv = (v - 0.085f) / 0.030f;
+	if (tu * tu + tv * tv <= 1.0f) {
+		return true;
+	}
+	return std::fabs(u + 0.024f) < 0.028f && v > 0.095f && v < 0.20f;  // wrist and arm
+}
+
+void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
+	float r = 0, g = 0, b = 0;
+	if (f.hand && dy < 0.0f) {
+		const float t = (f.hy - f.py) / dy;
+		if (t > 0.0f) {
+			const float x = f.px + dx * t, z = f.pz + dz * t;
+			if (OnHand(f, x, z)) {
+				const float gr = 0.9f + 0.1f * Grain(x, z, 300.0f);
+				rgb[0] = (uint8_t)std::clamp(222 * gr, 0.0f, 255.0f);
+				rgb[1] = (uint8_t)std::clamp(170 * gr, 0.0f, 255.0f);
+				rgb[2] = (uint8_t)std::clamp(138 * gr, 0.0f, 255.0f);
+				return;
+			}
+		}
+	}
+
+	// Nearest surface along the ray: the table top, the walls or the ceiling.
+	const float tTable = dy < 0.0f ? -f.py / dy : 1e9f;
+	float tWall = 1e9f;
+	if (dx > 0) tWall = std::min(tWall, (ROOM_HALF - f.px) / dx);
+	if (dx < 0) tWall = std::min(tWall, (-ROOM_HALF - f.px) / dx);
+	if (dz > 0) tWall = std::min(tWall, (ROOM_HALF - f.pz) / dz);
+	if (dz < 0) tWall = std::min(tWall, (-ROOM_HALF - f.pz) / dz);
+	const float tTop = dy > 0.0f ? (ROOM_TOP - f.py) / dy : 1e9f;
+
+	if (tTable < tWall && tTable < tTop) {
+		const float x = f.px + dx * tTable, z = f.pz + dz * tTable;
+		const int c = CardSample(x / CARD_HALF, z / CARD_HALF);
+		if (c == 1) {
+			r = 236; g = 236; b = 230;
+		} else if (c == 2) {
+			r = 22; g = 22; b = 24;
+		} else {
+			// A plain wooden-grey table, darker towards its edges.
+			const float gr = 0.92f + 0.08f * Grain(x, z, 40.0f) + 0.04f * Grain(x * 3.1f, z * 0.3f, 25.0f);
+			const float fall = std::max(0.6f, 1.0f - 0.12f * std::sqrt(x * x + z * z));
+			r = 96 * gr * fall; g = 74 * gr * fall; b = 58 * gr * fall;
+		}
+	} else if (tTop < tWall) {
+		r = g = b = 200;
+	} else {
+		const float x = f.px + dx * tWall, y = f.py + dy * tWall, z = f.pz + dz * tWall;
+		// Ten coloured panels around the room, at eye level: one per tuning colour, 36 degrees
+		// apart as seen from the card, starting straight ahead (past the card).
+		const float angle = std::atan2(x, -z);
+		const float slot = (angle / (2 * PI) + 1.0f) * 10.0f + 0.5f;
+		const int idx = ((int)std::floor(slot)) % 10;
+		const float frac = slot - std::floor(slot);
+		const bool onPanel = y > 0.05f && y < 1.25f && frac > 0.06f && frac < 0.94f;
+		const float gr = 0.95f + 0.05f * Grain(x + z, y, 30.0f);
+		if (onPanel) {
+			r = PANEL_COLORS[idx][0] * gr; g = PANEL_COLORS[idx][1] * gr; b = PANEL_COLORS[idx][2] * gr;
+		} else {
+			r = 212 * gr; g = 206 * gr; b = 196 * gr;
+		}
+	}
+	rgb[0] = (uint8_t)std::clamp(r, 0.0f, 255.0f);
+	rgb[1] = (uint8_t)std::clamp(g, 0.0f, 255.0f);
+	rgb[2] = (uint8_t)std::clamp(b, 0.0f, 255.0f);
+}
+
+// For automated tests: PPSSPP_VCAM_SCRIPT="SECONDS:FIELD=VALUE:FIELD=VALUE...,..." sets view fields
+// from those emulated seconds on (counted from this run's first frame), instead of the controls.
+// Fields: look_yaw, look_pitch, tilt_yaw, tilt_pitch, twist (degrees), dist, hand (0/1), hand_x,
+// hand_z (metres). Unset fields keep their last value.
+bool ScriptedView(uint64_t timeUs, View *v) {
+	struct Step { float t; std::vector<std::pair<std::string, float>> fields; };
+	static bool parsed = false;
+	static std::vector<Step> script;
+	static uint64_t firstUs = 0;
+	if (!parsed) {
+		parsed = true;
+		firstUs = timeUs;
+		if (const char *env = getenv("PPSSPP_VCAM_SCRIPT")) {
+			std::string str(env);
+			size_t pos = 0;
+			while (pos < str.size()) {
+				size_t end = str.find(',', pos);
+				if (end == std::string::npos) end = str.size();
+				std::string item = str.substr(pos, end - pos);
+				Step step{ (float)atof(item.c_str()), {} };
+				size_t c = item.find(':');
+				while (c != std::string::npos) {
+					size_t next = item.find(':', c + 1);
+					std::string kv = item.substr(c + 1, next == std::string::npos ? std::string::npos : next - c - 1);
+					size_t eq = kv.find('=');
+					if (eq != std::string::npos) {
+						step.fields.emplace_back(kv.substr(0, eq), (float)atof(kv.c_str() + eq + 1));
+					}
+					c = next;
+				}
+				script.push_back(step);
+				pos = end + 1;
+			}
+		}
+	}
+	// A live control file (for test harnesses): one line of FIELD=VALUE:FIELD=VALUE, read every frame.
+	static const char *controlFile = getenv("PPSSPP_VCAM_CONTROL_FILE");
+	if (controlFile) {
+		if (FILE *fp = fopen(controlFile, "r")) {
+			char line[512] = {};
+			size_t n = fread(line, 1, sizeof(line) - 1, fp);
+			fclose(fp);
+			line[n] = 0;
+			Step step{ 0.0f, {} };
+			std::string item = std::string(":") + line;
+			size_t c = item.find(':');
+			while (c != std::string::npos) {
+				size_t next = item.find(':', c + 1);
+				std::string kv = item.substr(c + 1, next == std::string::npos ? std::string::npos : next - c - 1);
+				size_t eq = kv.find('=');
+				if (eq != std::string::npos) {
+					step.fields.emplace_back(kv.substr(0, eq), (float)atof(kv.c_str() + eq + 1));
+				}
+				c = next;
+			}
+			script.assign(1, step);
+		}
+	}
+	if (script.empty()) {
+		return false;
+	}
+	const float now = (float)((timeUs - firstUs) / 1e6);
+	for (const Step &step : script) {
+		if (now < step.t) {
+			break;
+		}
+		for (const auto &kv : step.fields) {
+			const std::string &k = kv.first;
+			const float val = kv.second;
+			if (k == "look_yaw") v->lookYaw = val * DEG;
+			else if (k == "look_pitch") v->lookPitch = val * DEG;
+			else if (k == "tilt_yaw") v->tiltYaw = val * DEG;
+			else if (k == "tilt_pitch") v->tiltPitch = val * DEG;
+			else if (k == "twist") v->twist = val * DEG;
+			else if (k == "dist") v->dist = val;
+			else if (k == "hand") v->hand = val != 0.0f;
+			else if (k == "hand_x") v->handX = val;
+			else if (k == "hand_z") v->handZ = val;
+		}
+	}
+	return true;
+}
+
+void UpdateView(uint64_t timeUs) {
+	View &v = g_view;
+	if (!v.valid) {
+		v = View();
+		v.valid = true;
+		v.lastUs = timeUs;
+	}
+	const float dt = std::clamp((float)((double)(timeUs - v.lastUs) / 1e6), 0.0f, 0.1f);
+	v.lastUs = timeUs;
+
+	const bool wasHand = v.hand;
+	if (ScriptedView(timeUs, &v)) {
+		v.handTime = v.hand ? v.handTime + dt : 0.0f;
+		return;
+	}
+
+	float sx = 0.0f, sy = 0.0f;
+	__CtrlPeekAnalog(CTRL_STICK_RIGHT, &sx, &sy);
+	if (std::fabs(sx) < 0.15f) sx = 0.0f;
+	if (std::fabs(sy) < 0.15f) sy = 0.0f;
+
+	auto key = [](Key k) { return g_keys[(int)k].load(); };
+
+	v.hand = key(Key::HAND);
+	if (v.hand && !wasHand) {
+		// The hand comes in just in front of the card's middle.
+		v.handX = 0.0f;
+		v.handZ = 0.02f;
+	}
+	v.handTime = v.hand ? v.handTime + dt : 0.0f;
+
+	if (v.hand) {
+		// The stick moves the hand; the view stays put.
+		v.handX = std::clamp(v.handX + sx * HAND_SPEED * dt, -HAND_REACH, HAND_REACH);
+		v.handZ = std::clamp(v.handZ - sy * HAND_SPEED * dt, -HAND_REACH, HAND_REACH);
+	} else if (key(Key::TILT)) {
+		// The stick leans the PSP around the card, as far as it's pushed.
+		v.tiltYaw = Approach(v.tiltYaw, sx * TILT_RANGE, 120.0f * DEG * dt);
+		v.tiltPitch = Approach(v.tiltPitch, -sy * TILT_RANGE, 120.0f * DEG * dt);
+	} else {
+		v.tiltYaw = Approach(v.tiltYaw, 0.0f, 120.0f * DEG * dt);
+		v.tiltPitch = Approach(v.tiltPitch, 0.0f, 120.0f * DEG * dt);
+		v.lookYaw += sx * LOOK_YAW_SPEED * dt;
+		v.lookPitch = std::clamp(v.lookPitch + sy * LOOK_PITCH_SPEED * dt, 0.0f, MAX_LOOK_UP);
+		// Looking all the way back down brings the card back to the middle of the picture.
+		if (sx == 0.0f && v.lookPitch < 4.0f * DEG) {
+			v.lookYaw = std::remainder(v.lookYaw, 2.0f * PI) * std::max(0.0f, 1.0f - 6.0f * dt);
+		}
+	}
+
+	const float twistTarget = (key(Key::TWIST_LEFT) ? -TWIST_MAX : 0.0f) + (key(Key::TWIST_RIGHT) ? TWIST_MAX : 0.0f);
+	v.twist = Approach(v.twist, twistTarget, TWIST_SPEED * dt);
+	if (key(Key::CLOSER)) v.dist = std::max(DIST_MIN, v.dist - DIST_SPEED * dt);
+	if (key(Key::FARTHER)) v.dist = std::min(DIST_MAX, v.dist + DIST_SPEED * dt);
+}
+
+}  // namespace
+
+bool IsSelected() {
+	return g_Config.sCameraDevice == DEVICE_NAME;
+}
+
+void SetKey(Key key, bool down) {
+	if ((int)key >= 0 && key < Key::COUNT) {
+		g_keys[(int)key] = down;
+	}
+}
+
+void Reset() {
+	std::lock_guard<std::mutex> lock(g_viewMutex);
+	g_view.valid = false;
+}
+
+bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vector<uint8_t> *jpeg) {
+	if (width <= 0 || height <= 0) {
+		return false;
+	}
+	View v;
+	{
+		std::lock_guard<std::mutex> lock(g_viewMutex);
+		UpdateView(timeUs);
+		v = g_view;
+	}
+
+	Frame f{};
+	// Where the PSP is: on a sphere around the card, leaned by the tilt control.
+	const float baseDist = std::sqrt(BASE_HEIGHT * BASE_HEIGHT + BASE_BACK * BASE_BACK) * v.dist;
+	const float elev = std::clamp(std::atan2(BASE_HEIGHT, BASE_BACK) + v.tiltPitch, 12.0f * DEG, 88.0f * DEG);
+	const float azim = v.tiltYaw;
+	f.px = baseDist * std::cos(elev) * std::sin(azim);
+	f.py = baseDist * std::sin(elev);
+	f.pz = baseDist * std::cos(elev) * std::cos(azim);
+
+	// Which way it points: at the card, then turned by the look controls.
+	const float yaw = std::atan2(-f.px, f.pz) + v.lookYaw;
+	const float pitch = std::min(-elev + v.lookPitch, 25.0f * DEG);
+	const float cp = std::cos(pitch), sp = std::sin(pitch), cy = std::cos(yaw), sy = std::sin(yaw);
+	const float fx = sy * cp, fy = sp, fz = -cy * cp;
+	// Right and up, level, then rolled by the twist.
+	float rx = cy, ry = 0.0f, rz = sy;
+	float ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
+	const float ct = std::cos(v.twist), st = std::sin(v.twist);
+	const float rx2 = rx * ct + ux * st, ry2 = ry * ct + uy * st, rz2 = rz * ct + uz * st;
+	ux = ux * ct - rx * st; uy = uy * ct - ry * st; uz = uz * ct - rz * st;
+	rx = rx2; ry = ry2; rz = rz2;
+
+	// The hand taps up and down and wiggles a little, as a hand tickling the creature would.
+	f.hand = v.hand;
+	f.hx = v.handX + 0.018f * std::sin(v.handTime * 2.0f * PI * 4.0f);
+	f.hz = v.handZ;
+	f.hy = 0.022f + 0.018f * (0.5f + 0.5f * std::sin(v.handTime * 2.0f * PI * 3.0f));
+
+	const float tanH = std::tan(H_FOV * 0.5f);
+	const float tanV = tanH * height / width;
+
+	std::vector<uint8_t> rgb(width * height * 3);
+	const uint32_t frameSeed = (uint32_t)(timeUs / 33333);
+	for (int py = 0; py < height; py++) {
+		for (int px = 0; px < width; px++) {
+			int acc[3] = {};
+			// 2x2 supersampling keeps the card's edges clean, like a real lens.
+			for (int s = 0; s < 4; s++) {
+				const float ox = ((px + 0.25f + 0.5f * (s & 1)) / width * 2.0f - 1.0f) * tanH;
+				const float oy = (1.0f - (py + 0.25f + 0.5f * (s >> 1)) / height * 2.0f) * tanV;
+				uint8_t c[3];
+				Shade(f, fx + rx * ox + ux * oy, fy + ry * ox + uy * oy, fz + rz * ox + uz * oy, c);
+				acc[0] += c[0]; acc[1] += c[1]; acc[2] += c[2];
+			}
+			// A little sensor noise that changes every frame, as a real camera has.
+			const float n = ((Hash(px * 7919u + py * 104729u + frameSeed * 2654435761u) & 0xFF) / 255.0f - 0.5f) * 6.0f;
+			uint8_t *o = &rgb[(py * width + px) * 3];
+			for (int k = 0; k < 3; k++) {
+				o[k] = (uint8_t)std::clamp(acc[k] / 4.0f + n, 0.0f, 255.0f);
+			}
+		}
+	}
+
+	jpeg->resize(width * height * 3 + 1024);
+	const int size = Camera::encodeToFit(maxSize, [&](int quality) {
+		jpge::params params;
+		params.m_quality = quality;
+		params.m_subsampling = jpge::H2V1;
+		int outSize = (int)jpeg->size();
+		return jpge::compress_image_to_jpeg_file_in_memory(jpeg->data(), outSize, width, height, 3, rgb.data(), params) ? outSize : -1;
+	});
+	if (size <= 0 || size > maxSize) {
+		jpeg->clear();
+		return false;
+	}
+	jpeg->resize(size);
+	return true;
+}
+
+}  // namespace VirtualCamera

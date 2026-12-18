@@ -33,6 +33,7 @@
 #include "Core/HLE/sceUsbMic.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/Camera.h"
+#include "Core/HW/VirtualCamera.h"
 #include "Core/MemMapHelpers.h"
 #include "ext/jpge/jpgd.h"
 #include "ext/jpge/jpge.h"
@@ -313,6 +314,9 @@ static int sceUsbCamSetupVideoEx(u32 paramAddr, u32 workareaAddr, int wasize) {
 
 // Whether startCapture() has a camera to start.
 static bool hasCaptureDevice() {
+	if (VirtualCamera::IsSelected()) {
+		return true;
+	}
 #ifdef HAVE_WIN32_CAMERA
 	return winCamera && !winCamera->getDeviceList().empty();
 #elif PPSSPP_PLATFORM(MAC) || PPSSPP_PLATFORM(ANDROID) || PPSSPP_PLATFORM(IOS)
@@ -395,8 +399,33 @@ static int getNextFrameWaitUs() {
 	return intervalUs - (int)(sinceStartUs % intervalUs);
 }
 
+// With the virtual camera selected, draws its next frame into videoBuffer. Call with videoBufferMutex held.
+static void updateVirtualFrame() {
+	if (!VirtualCamera::IsSelected() || config->mode != Camera::Mode::Video) {
+		return;
+	}
+	int width, height;
+	if (getCameraResolution(config->type, &width, &height) != 0) {
+		return;
+	}
+	int maxSize = VIDEO_BUFFER_SIZE;
+	if (config->type == Camera::ConfigType::CfVideoEx && config->videoExParam.framesize > 0) {
+		maxSize = std::min(maxSize, (int)config->videoExParam.framesize);
+	} else if (config->type == Camera::ConfigType::CfVideo && config->videoParam.framesize > 0) {
+		maxSize = std::min(maxSize, (int)config->videoParam.framesize);
+	}
+	std::vector<uint8_t> jpeg;
+	if (VirtualCamera::RenderFrame(width, height, maxSize, CoreTiming::GetGlobalTimeUs(), &jpeg)) {
+		memset(videoBuffer, 0, VIDEO_BUFFER_SIZE);
+		memcpy(videoBuffer, jpeg.data(), jpeg.size());
+		videoBufferLength = (unsigned int)jpeg.size();
+		placeholder = Placeholder::None;
+	}
+}
+
 static int sceUsbCamReadVideoFrameBlocking(u32 bufAddr, u32 size) {
 	std::lock_guard<std::mutex> lock(videoBufferMutex);
+	updateVirtualFrame();
 	updatePlaceholderFrame();
 	u32 transferSize = std::min(videoBufferLength, size);
 	if (Memory::IsValidRange(bufAddr, size)) {
@@ -420,6 +449,7 @@ static int sceUsbCamReadVideoFrame(u32 bufAddr, u32 size) {
 		return hleLogError(Log::HLE, SCE_ERROR_USBCAM_BUSY, "read already pending");
 	}
 	std::lock_guard<std::mutex> lock(videoBufferMutex);
+	updateVirtualFrame();
 	updatePlaceholderFrame();
 	u32 transferSize = std::min(videoBufferLength, size);
 	if (Memory::IsValidRange(bufAddr, size)) {
@@ -519,6 +549,10 @@ static u32 captureStill(u32 bufAddr, u32 size) {
 
 	std::lock_guard<std::mutex> lock(videoBufferMutex);
 	std::vector<uint8_t> image;
+	if (VirtualCamera::IsSelected() && VirtualCamera::RenderFrame(width, height, maxSize, CoreTiming::GetGlobalTimeUs(), &image)) {
+		Memory::Memcpy(bufAddr, image.data(), std::min((u32)image.size(), size), "UsbCamStill");
+		return (u32)image.size();
+	}
 	if (videoBufferLength > 0 && scaleLastFrame(width, height, maxSize, &image)) {
 		Memory::Memcpy(bufAddr, image.data(), std::min((u32)image.size(), size), "UsbCamStill");
 		return (u32)image.size();
@@ -862,14 +896,13 @@ void Register_sceUsbCam()
 
 std::vector<std::string> Camera::getDeviceList() {
 #ifdef HAVE_WIN32_CAMERA
-	if (winCamera) {
-		return winCamera->getDeviceList();
-	} else {
-		return std::vector<std::string>();
-	}
+	std::vector<std::string> list = winCamera ? winCamera->getDeviceList() : std::vector<std::string>();
 #else
-	return System_GetCameraDeviceList();
+	std::vector<std::string> list = System_GetCameraDeviceList();
 #endif
+	// Always offered, so camera games can be played without a camera.
+	list.push_back(VirtualCamera::DEVICE_NAME);
+	return list;
 }
 
 int Camera::startCapture() {
@@ -882,6 +915,11 @@ int Camera::startCapture() {
 		return -1;
 	}
 	INFO_LOG(Log::HLE, "%s resolution: %dx%d", __FUNCTION__, width, height);
+	if (VirtualCamera::IsSelected()) {
+		INFO_LOG(Log::HLE, "%s: using the virtual camera", __FUNCTION__);
+		VirtualCamera::Reset();
+		return 0;
+	}
 
 	#ifdef HAVE_WIN32_CAMERA
 		if (winCamera) {
@@ -903,6 +941,10 @@ int Camera::startCapture() {
 
 int Camera::stopCapture() {
 	INFO_LOG(Log::HLE, "%s", __FUNCTION__);
+	if (VirtualCamera::IsSelected()) {
+		config->mode = Camera::Mode::Unused;
+		return 0;
+	}
 	#ifdef HAVE_WIN32_CAMERA
 		if (winCamera) {
 			winCamera->sendMessage({ CAPTUREDEVICE_COMMAND::STOP, nullptr });

@@ -1,0 +1,62 @@
+// Copyright (c) 2026- PPSSPP Project.
+
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 2.0 or later versions.
+
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License 2.0 for more details.
+
+// A copy of the GPL 2.0 should have been included with the program.
+// If not, see http://www.gnu.org/licenses/
+
+// Official git repository and contact information can be found at
+// https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+// A built-in stand-in for the PSP camera, for players who have no camera (or no AR card).
+// It renders a small 3D room: a table with an AR "trap card" in the middle, and coloured
+// panels on the walls around it, as seen from a PSP held over the table.
+//
+// Controls (all mappable in Control mapping):
+//  - Right analog stick: look around the room (pull back down to return to the card).
+//  - "Virtual camera: hand" (hold): your hand appears over the card; the right stick moves it.
+//  - "Virtual camera: tilt" (hold): the right stick tilts the PSP around the card.
+//  - "Virtual camera: twist left/right" (hold): rotates the PSP, springing back on release.
+//  - "Virtual camera: closer/farther" (hold): moves the PSP towards or away from the card.
+// Made for Invizimals, but any camera game gets a picture.
+namespace VirtualCamera {
+
+// The name the camera device list shows for it.
+extern const char *const DEVICE_NAME;
+
+enum class Key {
+	HAND,
+	TILT,
+	TWIST_LEFT,
+	TWIST_RIGHT,
+	CLOSER,
+	FARTHER,
+	COUNT,
+};
+
+// Whether the camera setting selects the virtual camera.
+bool IsSelected();
+
+// Renders one frame as a JPEG no bigger than maxSize. timeUs is the emulated time, which drives
+// the view's movement and the sensor noise.
+bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vector<uint8_t> *jpeg);
+
+// From the control mapper: one of the virtual camera keys went down or up.
+void SetKey(Key key, bool down);
+
+// Starts the view facing the card again (on a new capture).
+void Reset();
+
+}  // namespace VirtualCamera

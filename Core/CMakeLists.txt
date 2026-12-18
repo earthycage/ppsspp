@@ -588,6 +588,8 @@ add_library(Core STATIC
 	HW/BufferQueue.h
 	HW/Camera.cpp
 	HW/Camera.h
+	HW/VirtualCamera.cpp
+	HW/VirtualCamera.h
 	HW/Display.cpp
 	HW/Display.h
 	HW/GpioMMIO.cpp
