@@ -6,6 +6,9 @@ on:
     - virtual-camera
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 env:
   BUILD_CONFIGURATION: Release
 
@@ -91,3 +94,13 @@ jobs:
       with:
         name: PPSSPP-virtual-camera-Windows-x64
         path: ppsspp/
+
+    - name: Publish as a release (downloadable without signing in)
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        Remove-Item ppsspp/PPSSPPHeadless*, ppsspp/UnitTest*, ppsspp/*.pdb -ErrorAction SilentlyContinue
+        Compress-Archive -Path "ppsspp/*" -DestinationPath "PPSSPP-virtual-camera-Windows-x64.zip"
+        $tag = "vcam-build-${{ github.run_number }}"
+        gh release create $tag "PPSSPP-virtual-camera-Windows-x64.zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease --title "Virtual camera build ${{ github.run_number }}" --notes "Windows x64 build of the virtual-camera branch (commit ${{ github.sha }})."
