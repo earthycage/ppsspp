@@ -53,7 +53,7 @@ constexpr float MAX_LOOK_UP = 80.0f * DEG;       // from the card to a bit above
 constexpr float TILT_RANGE = 35.0f * DEG;        // how far the tilt control leans the PSP
 constexpr float TWIST_MAX = 50.0f * DEG;
 constexpr float TWIST_SPEED = 120.0f * DEG;
-constexpr float DIST_MIN = 0.45f, DIST_MAX = 2.0f, DIST_SPEED = 0.8f;  // multiples of the default
+constexpr float DIST_MIN = 0.45f, DIST_MAX = 3.0f, DIST_SPEED = 1.2f;  // multiples of the default
 constexpr float HAND_SPEED = 0.15f;              // metres per second, full stick
 constexpr float HAND_REACH = 0.11f;              // how far from the card centre the hand can go
 // A slap: the hand comes down from above the table, close to the camera, and lifts away again.
