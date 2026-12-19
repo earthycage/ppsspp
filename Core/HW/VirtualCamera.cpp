@@ -63,7 +63,7 @@ constexpr float DIST_MIN = 0.45f, DIST_MAX = 3.0f, DIST_SPEED = 1.2f;  // multip
 constexpr float HAND_SPEED = 0.15f;              // metres per second, full stick
 constexpr float HAND_REACH = 0.11f;              // how far from the card centre the hand can go
 // A slap: the hand comes down from above the table, close to the camera, and lifts away again.
-constexpr float HAND_HIGH = 0.17f;               // where a slap starts, above the table
+constexpr float HAND_HIGH = 0.10f;               // where a slap starts, above the table
 constexpr float HAND_LOW = 0.012f;               // resting on the creature
 constexpr float SLAP_TIME = 0.08f, SLAP_HOLD = 0.06f, LIFT_TIME = 0.12f;
 constexpr float MOUSE_REACH = 0.25f;
@@ -103,6 +103,13 @@ std::atomic<uint32_t> g_pointerClicks{ 0 };  // counts presses, so a click betwe
 std::atomic<float> g_pointerX{ 0.5f }, g_pointerY{ 0.5f };
 std::atomic<bool> g_pointerSlap{ true };
 std::atomic<int> g_zoomSteps{ 0 };
+// Until when (steady clock, microseconds) the slap's bang is in the microphone.
+std::atomic<int64_t> g_slapSoundUntil{ 0 };
+constexpr int64_t SLAP_SOUND_US = 250000;
+
+int64_t NowUs() {
+	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 inline float Approach(float v, float target, float step) {
 	return v < target ? std::min(v + step, target) : std::max(v - step, target);
@@ -481,6 +488,9 @@ void PointerDown(float x, float y, bool slap) {
 	g_pointerY = std::clamp(y, 0.0f, 1.0f);
 	g_pointerSlap = slap;
 	g_pointerDown = true;
+	if (slap) {
+		g_slapSoundUntil = NowUs() + SLAP_SOUND_US;
+	}
 	g_pointerClicks++;
 }
 
@@ -495,6 +505,24 @@ void PointerUp() {
 
 void Zoom(int steps) {
 	g_zoomSteps += steps;
+}
+
+bool MixSlapSound(uint8_t *samples, int sizeBytes) {
+	const int64_t left = g_slapSoundUntil.load() - NowUs();
+	if (left <= 0 || !IsSelected()) {
+		return false;
+	}
+	// A loud burst of noise, fading out over the slap's length.
+	static uint32_t seed = 12345;
+	const float level = 26000.0f * (float)left / (float)SLAP_SOUND_US;
+	for (int i = 0; i + 1 < sizeBytes; i += 2) {
+		seed = seed * 1664525u + 1013904223u;
+		const int v = (int)(((int)(seed >> 16) - 32768) / 32768.0f * level);
+		const int16_t sample = (int16_t)std::clamp(v, -32767, 32767);
+		samples[i] = (uint8_t)(sample & 0xFF);
+		samples[i + 1] = (uint8_t)((sample >> 8) & 0xFF);
+	}
+	return true;
 }
 
 void Reset() {
@@ -560,15 +588,21 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 			const float k = std::min(1.0f, v.slapTime / SLAP_TIME);
 			hy = HAND_HIGH + (HAND_LOW - HAND_HIGH) * k * k;
 		}
-		// The palm's middle goes where the pointer is, on the hand's own height.
+		// A slap's palm goes where the pointer is, on the hand's own height. Rubbing puts a fingertip
+		// there instead, wiggling so the spot under it keeps changing.
+		float wiggle = 0.0f;
+		if (!v.slap) {
+			hy = std::min(hy, HAND_LOW + 0.012f * (0.5f + 0.5f * std::sin(v.slapTime * 2.0f * PI * 3.0f)));
+			wiggle = 0.012f * std::sin(v.slapTime * 2.0f * PI * 5.0f);
+		}
 		const float ox = (v.ptrX * 2.0f - 1.0f) * tanH;
 		const float oy = (1.0f - v.ptrY * 2.0f) * tanV;
 		const float dx = fx + rx * ox + ux * oy, dy = fy + ry * ox + uy * oy, dz = fz + rz * ox + uz * oy;
 		if (dy < 0.0f && hy < f.py) {
 			const float t = (hy - f.py) / dy;
 			f.hand = true;
-			f.openHand = true;
-			f.hx = std::clamp(f.px + dx * t, -MOUSE_REACH, MOUSE_REACH);
+			f.openHand = v.slap;
+			f.hx = std::clamp(f.px + dx * t + wiggle, -MOUSE_REACH, MOUSE_REACH);
 			f.hz = std::clamp(f.pz + dz * t, -MOUSE_REACH, MOUSE_REACH);
 			f.hy = hy;
 		}

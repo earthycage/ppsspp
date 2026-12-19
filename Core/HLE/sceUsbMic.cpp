@@ -27,6 +27,7 @@
 #include "Core/HLE/FunctionWrappers.h"
 #include "Core/HLE/sceKernelThread.h"
 #include "Core/HLE/sceUsbMic.h"
+#include "Core/HW/VirtualCamera.h"
 #include "Core/CoreTiming.h"
 #include "Core/MemMapHelpers.h"
 
@@ -53,6 +54,13 @@ static void PollMicrophone() {
 	}
 }
 
+// The virtual camera's slap is heard through the microphone too.
+static void MixSlapIntoGuest(u32 addr, u32 size) {
+	if (Memory::IsValidRange(addr, size)) {
+		VirtualCamera::MixSlapSound(Memory::GetPointerWriteUnchecked(addr), (int)size);
+	}
+}
+
 // A stalled host microphone must not hang the game (as happened in Go!Edit).
 // Fill any samples still missing with silence.
 static void PadMicInput(u32 addr, u32 needSize) {
@@ -63,6 +71,7 @@ static void PadMicInput(u32 addr, u32 needSize) {
 			Memory::Memset(addr + have, 0, needSize - have, "MicSilence");
 		}
 		readMicDataLength = needSize;
+		MixSlapIntoGuest(addr + have, needSize - have);
 	}
 }
 
@@ -108,6 +117,7 @@ static void __MicBlockingResume(u64 userdata, int cyclesLate) {
 					Memory::WriteUnchecked_U8(i & 0xFF, iter->addr + i);
 				}
 			}
+			MixSlapIntoGuest(iter->addr, (u32)iter->needSize);
 			u32 ret = __KernelGetWaitValue(threadID, error);
 			DEBUG_LOG(Log::HLE, "sceUsbMic: Waking up thread(%d)", (int)iter->threadID);
 			__KernelResumeThreadFromWait(threadID, ret);
@@ -401,6 +411,7 @@ int Microphone::getReadMicDataLength() {
 int Microphone::addAudioData(u8 *buf, int size) {
 	if (!audioBuf)
 		return 0;
+	VirtualCamera::MixSlapSound(buf, size);
 	audioBuf->push(buf, size);
 
 	int addSize = std::min(audioBuf->getAvailableSize(), numNeedSamples() * 2 - getReadMicDataLength());

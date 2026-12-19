@@ -27,8 +27,11 @@
 // Controls (all mappable in Control mapping):
 //  - Right analog stick: look around the room (pull back down to return to the card).
 //  - "Virtual camera: hand" (hold): your hand appears over the card; the right stick moves it.
-//  - Mouse: a left click on the game screen slaps a hand down on that spot and lifts it again.
-//    Holding the right button keeps the hand on the table under the pointer (rubbing, tickling).
+//  - Mouse: a left click on the game screen slaps a hand down on that spot and lifts it again,
+//    with the bang a slap on the table makes in the microphone (Invizimals' "crush" captures
+//    listen for that). Holding the right button puts a wiggling fingertip under the pointer, for
+//    tickling: the "hand activity" captures want movement on the sparkle beside the creature and
+//    none on its body.
 //    The wheel moves the PSP closer to or farther from the card.
 //  - "Virtual camera: tilt" (hold): the right stick tilts the PSP around the card.
 //  - "Virtual camera: twist left/right" (hold): rotates the PSP, springing back on release.
@@ -66,6 +69,10 @@ void PointerMove(float x, float y);
 void PointerUp();
 // From the mouse wheel: positive steps move the PSP away from the card.
 void Zoom(int steps);
+
+// Mixes the sound of a slap, while one is happening, into 16-bit mono microphone samples.
+// Returns whether it did. Safe to call from any thread.
+bool MixSlapSound(uint8_t *samples, int sizeBytes);
 
 // Starts the view facing the card again (on a new capture).
 void Reset();
