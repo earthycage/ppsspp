@@ -388,7 +388,8 @@ void UpdateView(uint64_t timeUs) {
 }  // namespace
 
 bool IsSelected() {
-	return g_Config.sCameraDevice == DEVICE_NAME;
+	// Also the default while no camera has been chosen, so a fresh install can play camera games.
+	return g_Config.sCameraDevice == DEVICE_NAME || g_Config.sCameraDevice.empty();
 }
 
 void SetKey(Key key, bool down) {
