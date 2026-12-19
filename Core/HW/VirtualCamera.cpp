@@ -48,6 +48,9 @@ constexpr float BASE_HEIGHT = 0.24f, BASE_BACK = 0.19f;
 constexpr float CARD_HALF = 0.062f;   // half the card's width (star tip to tip ~12 cm)
 constexpr float ROOM_HALF = 1.6f;     // walls at +-1.6 m
 constexpr float ROOM_TOP = 2.2f;
+constexpr float TABLE_HALF_X = 0.45f, TABLE_HALF_Z = 0.32f;  // the table top, centred on the card
+constexpr float TABLE_THICK = 0.035f;
+constexpr float FLOOR_Y = -0.74f;
 constexpr float H_FOV = 58.0f * DEG;  // about the PSP camera's
 
 constexpr float LOOK_YAW_SPEED = 100.0f * DEG;   // per second, full stick
@@ -62,7 +65,7 @@ constexpr float HAND_REACH = 0.11f;              // how far from the card centre
 // A slap: the hand comes down from above the table, close to the camera, and lifts away again.
 constexpr float HAND_HIGH = 0.17f;               // where a slap starts, above the table
 constexpr float HAND_LOW = 0.012f;               // resting on the creature
-constexpr float SLAP_TIME = 0.12f, LIFT_TIME = 0.15f;
+constexpr float SLAP_TIME = 0.08f, SLAP_HOLD = 0.06f, LIFT_TIME = 0.12f;
 constexpr float MOUSE_REACH = 0.25f;
 
 // The colours Invizimals tunes to, from its own reference swatches (as the PSP camera saw them):
@@ -86,16 +89,20 @@ struct View {
 	bool mouseHand = false;
 	float slapTime = 0.0f, liftTime = 0.0f;
 	bool lifting = false;
+	bool slap = false;  // lifts by itself, rather than when the button is released
 	uint32_t clicks = 0;
 	float ptrX = 0.5f, ptrY = 0.5f;
 };
 
-std::mutex g_viewMutex;
-View g_view;
+// Never destroyed: the drawing thread may still be using them while the program exits.
+std::mutex &g_viewMutex = *new std::mutex();
+View &g_view = *new View();
 std::atomic<bool> g_keys[(int)Key::COUNT];
 std::atomic<bool> g_pointerDown{ false };
 std::atomic<uint32_t> g_pointerClicks{ 0 };  // counts presses, so a click between two frames still slaps
 std::atomic<float> g_pointerX{ 0.5f }, g_pointerY{ 0.5f };
+std::atomic<bool> g_pointerSlap{ true };
+std::atomic<int> g_zoomSteps{ 0 };
 
 inline float Approach(float v, float target, float step) {
 	return v < target ? std::min(v + step, target) : std::max(v - step, target);
@@ -203,14 +210,37 @@ void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
 		}
 	}
 
-	// Nearest surface along the ray: the table top, the walls or the ceiling.
-	const float tTable = dy < 0.0f ? -f.py / dy : 1e9f;
+	// Nearest surface along the ray: the table top, the floor, the walls or the ceiling.
 	float tWall = 1e9f;
 	if (dx > 0) tWall = std::min(tWall, (ROOM_HALF - f.px) / dx);
 	if (dx < 0) tWall = std::min(tWall, (-ROOM_HALF - f.px) / dx);
 	if (dz > 0) tWall = std::min(tWall, (ROOM_HALF - f.pz) / dz);
 	if (dz < 0) tWall = std::min(tWall, (-ROOM_HALF - f.pz) / dz);
 	const float tTop = dy > 0.0f ? (ROOM_TOP - f.py) / dy : 1e9f;
+	float tTable = 1e9f;
+	if (dy < 0.0f) {
+		const float t = -f.py / dy;
+		if (std::fabs(f.px + dx * t) <= TABLE_HALF_X && std::fabs(f.pz + dz * t) <= TABLE_HALF_Z) {
+			tTable = t;
+		}
+	}
+	const float tFloor = dy < 0.0f ? (FLOOR_Y - f.py) / dy : 1e9f;
+	// The table top's edge, as far as it shows below the top.
+	float tSide = 1e9f;
+	if (tTable == 1e9f) {
+		const float planes[4][2] = { { TABLE_HALF_X, 0 }, { -TABLE_HALF_X, 0 }, { TABLE_HALF_Z, 1 }, { -TABLE_HALF_Z, 1 } };
+		for (const auto &pl : planes) {
+			const float o = pl[1] == 0 ? f.px : f.pz, d = pl[1] == 0 ? dx : dz;
+			if (d == 0.0f) continue;
+			const float t = (pl[0] - o) / d;
+			if (t <= 0.0f || t >= tSide) continue;
+			const float y = f.py + dy * t, a = pl[1] == 0 ? f.pz + dz * t : f.px + dx * t;
+			const float half = pl[1] == 0 ? TABLE_HALF_Z : TABLE_HALF_X;
+			if (y <= 0.0f && y >= -TABLE_THICK && std::fabs(a) <= half) {
+				tSide = t;
+			}
+		}
+	}
 
 	if (tTable < tWall && tTable < tTop) {
 		const float x = f.px + dx * tTable, z = f.pz + dz * tTable;
@@ -220,11 +250,26 @@ void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
 		} else if (c == 2) {
 			r = 22; g = 22; b = 24;
 		} else {
-			// A plain wooden-grey table, darker towards its edges.
-			const float gr = 0.92f + 0.08f * Grain(x, z, 40.0f) + 0.04f * Grain(x * 3.1f, z * 0.3f, 25.0f);
-			const float fall = std::max(0.6f, 1.0f - 0.12f * std::sqrt(x * x + z * z));
-			r = 96 * gr * fall; g = 74 * gr * fall; b = 58 * gr * fall;
+			// A wooden table top: planks running left to right, with grain and a darker rim.
+			const float plank = (z + TABLE_HALF_Z) / 0.16f;
+			const int plankIdx = (int)std::floor(plank);
+			const float inPlank = plank - plankIdx;
+			const float tone = 0.88f + 0.12f * ((Hash((uint32_t)plankIdx * 2654435761u) & 0xFF) / 255.0f);
+			const float wave = z * 140.0f + 1.2f * std::sin(x * 5.0f + plankIdx) + 0.6f * std::sin(x * 17.0f);
+			const float grain = 0.94f + 0.06f * std::sin(wave) + 0.04f * Grain(x * 0.2f, z, 150.0f);
+			const float seam = (inPlank < 0.02f || inPlank > 0.98f) ? 0.72f : 1.0f;
+			const float rim = std::min(TABLE_HALF_X - std::fabs(x), TABLE_HALF_Z - std::fabs(z)) < 0.015f ? 0.6f : 1.0f;
+			const float k = tone * grain * seam * rim;
+			r = 150 * k; g = 108 * k; b = 70 * k;
 		}
+	} else if (tSide < tWall && tSide < tFloor) {
+		r = 88; g = 60; b = 38;  // the top's edge, in shade
+	} else if (tFloor < tWall && tFloor < tTop) {
+		// A grey carpet under the table, in its shadow near the legs.
+		const float x = f.px + dx * tFloor, z = f.pz + dz * tFloor;
+		const float gr = 0.9f + 0.1f * Grain(x, z, 200.0f);
+		const float under = (std::fabs(x) < TABLE_HALF_X && std::fabs(z) < TABLE_HALF_Z) ? 0.6f : 1.0f;
+		r = 78 * gr * under; g = 80 * gr * under; b = 88 * gr * under;
 	} else if (tTop < tWall) {
 		r = g = b = 200;
 	} else {
@@ -389,12 +434,14 @@ void UpdateView(uint64_t timeUs) {
 		v.slapTime = 0.0f;
 		v.lifting = false;
 		v.liftTime = 0.0f;
+		v.slap = g_pointerSlap.load();
 	}
 	if (v.mouseHand) {
 		v.ptrX = g_pointerX.load();
 		v.ptrY = g_pointerY.load();
 		v.slapTime += dt;
-		if (!v.lifting && !g_pointerDown.load() && v.slapTime >= SLAP_TIME) {
+		const bool done = v.slap ? v.slapTime >= SLAP_TIME + SLAP_HOLD : !g_pointerDown.load() && v.slapTime >= SLAP_TIME;
+		if (!v.lifting && done) {
 			v.lifting = true;
 		}
 		if (v.lifting) {
@@ -407,6 +454,11 @@ void UpdateView(uint64_t timeUs) {
 
 	const float twistTarget = (key(Key::TWIST_LEFT) ? -TWIST_MAX : 0.0f) + (key(Key::TWIST_RIGHT) ? TWIST_MAX : 0.0f);
 	v.twist = Approach(v.twist, twistTarget, TWIST_SPEED * dt);
+	// Each wheel step moves the PSP by a tenth.
+	const int steps = g_zoomSteps.exchange(0);
+	if (steps != 0) {
+		v.dist = std::clamp(v.dist * std::pow(1.1f, (float)steps), DIST_MIN, DIST_MAX);
+	}
 	if (key(Key::CLOSER)) v.dist = std::max(DIST_MIN, v.dist - DIST_SPEED * dt);
 	if (key(Key::FARTHER)) v.dist = std::min(DIST_MAX, v.dist + DIST_SPEED * dt);
 }
@@ -424,9 +476,10 @@ void SetKey(Key key, bool down) {
 	}
 }
 
-void PointerDown(float x, float y) {
+void PointerDown(float x, float y, bool slap) {
 	g_pointerX = std::clamp(x, 0.0f, 1.0f);
 	g_pointerY = std::clamp(y, 0.0f, 1.0f);
+	g_pointerSlap = slap;
 	g_pointerDown = true;
 	g_pointerClicks++;
 }
@@ -438,6 +491,10 @@ void PointerMove(float x, float y) {
 
 void PointerUp() {
 	g_pointerDown = false;
+}
+
+void Zoom(int steps) {
+	g_zoomSteps += steps;
 }
 
 void Reset() {
@@ -568,9 +625,9 @@ struct Cache {
 	bool workerRunning = false;
 };
 
-std::mutex g_cacheMutex;
-std::condition_variable g_cacheCond;
-Cache g_cache;
+std::mutex &g_cacheMutex = *new std::mutex();
+std::condition_variable &g_cacheCond = *new std::condition_variable();
+Cache &g_cache = *new Cache();
 
 void WorkerLoop() {
 	auto next = std::chrono::steady_clock::now();

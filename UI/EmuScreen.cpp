@@ -1296,7 +1296,13 @@ bool EmuScreen::key(const KeyInput &key) {
 		}
 		return true;
 	}
-	// Don't type the chat hotkey into the chat it just opened.
+	// The mouse wheel moves the virtual camera closer to or farther from the card.
+	if (VirtualCamera::IsSelected() && (key.flags & KeyInputFlags::DOWN) &&
+		(key.keyCode == NKCODE_EXT_MOUSEWHEEL_UP || key.keyCode == NKCODE_EXT_MOUSEWHEEL_DOWN)) {
+		VirtualCamera::Zoom(key.keyCode == NKCODE_EXT_MOUSEWHEEL_UP ? -1 : 1);
+		return true;
+	}
+		// Don't type the chat hotkey into the chat it just opened.
 	if ((key.flags & KeyInputFlags::CHAR) && time_now_d() < ignoreCharsUntil_) {
 		return true;
 	}
@@ -1341,7 +1347,8 @@ bool EmuScreen::touch(const TouchInput &touch) {
 		}
 	}
 
-	// The virtual camera's hand follows the mouse over the game: the left button slaps.
+	// The virtual camera's hand follows the mouse over the game: the left button slaps, the right
+	// one holds the hand down.
 	if (VirtualCamera::IsSelected() && (touch.flags & TouchInputFlags::MOUSE)) {
 		const Bounds screen = PSPScreenBounds();
 		if (screen.w > 0.0f && screen.h > 0.0f) {
@@ -1349,13 +1356,13 @@ bool EmuScreen::touch(const TouchInput &touch) {
 			const float ny = (touch.y - screen.y) / screen.h;
 			const bool inside = nx >= 0.0f && nx <= 1.0f && ny >= 0.0f && ny <= 1.0f;
 			if (touch.flags & TouchInputFlags::DOWN) {
-				if ((touch.buttons & 1) && inside) {
-					VirtualCamera::PointerDown(nx, ny);
+				if ((touch.buttons & 3) && inside) {
+					VirtualCamera::PointerDown(nx, ny, (touch.buttons & 1) != 0);
 				}
 			} else if (touch.flags & TouchInputFlags::MOVE) {
 				VirtualCamera::PointerMove(nx, ny);
 			}
-			if ((touch.flags & TouchInputFlags::UP) && (touch.buttons & 1)) {
+			if ((touch.flags & TouchInputFlags::UP) && (touch.buttons & 3)) {
 				VirtualCamera::PointerUp();
 			}
 		}
