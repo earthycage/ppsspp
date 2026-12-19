@@ -63,7 +63,16 @@ constexpr float TWIST_MAX = 50.0f * DEG;
 constexpr float TWIST_SPEED = 120.0f * DEG;
 constexpr float DIST_MIN = 0.45f, DIST_MAX = 3.0f, DIST_SPEED = 1.2f;  // multiples of the default
 constexpr float HAND_SPEED = 0.15f;              // metres per second, full stick
-constexpr float HAND_REACH = 0.11f;              // how far from the card centre the hand can go
+constexpr float HAND_REACH = 0.19f;              // how far from the card centre the hand can go
+// Invizimals' hand-barrier capture (TCaptureHandBarrier, Roarhide's): the creature charges out to a
+// ring 20 game units (15.3 cm) from the card's centre, and the game samples a line of 10 points,
+// about 14 cm long, tangent to the ring where it hits. 60% of them must differ in colour from what
+// they showed before, and 4 points on a line 9.6 cm out must not (else the charge resets). So past
+// 12 cm the hand lies flat along the ring instead of pointing: palm and fingers along the tangent,
+// the arm straight out away from the card, resting on the table.
+constexpr float BARRIER_START = 0.12f;           // fingertip this far out: the barrier hand
+constexpr float BARRIER_MIN_R = 0.155f;          // its middle sits at least this far out
+constexpr float BARRIER_DIST = 1.4f;             // while it's out the PSP leans back to this distance
 // A slap: the hand comes down from above the table, close to the camera, and lifts away again.
 constexpr float HAND_HIGH = 0.10f;               // where a slap starts, above the table
 constexpr float HAND_LOW = 0.012f;               // resting on the creature
@@ -161,6 +170,7 @@ struct Frame {
 	float px, py, pz;      // camera position
 	bool hand;
 	bool openHand;         // the mouse's slapping hand: flat and open, (hx, hz) is the palm's middle
+	bool barrier;          // the blocking hand, flat along the ring around the card, (hx, hz) its middle
 	float handShade;       // brightness of the hand
 	float hx, hy, hz;      // fingertip position
 };
@@ -213,13 +223,35 @@ bool OnOpenHand(const Frame &f, float x, float z) {
 	return std::fabs(du) < 0.042f && dv > 0.0f && dv < 0.30f;  // wrist and arm
 }
 
+// The blocking hand: lying flat, fingers along the ring (u), the arm going straight out (v > 0).
+bool OnBarrierHand(const Frame &f, float x, float z) {
+	const float r = std::sqrt(f.hx * f.hx + f.hz * f.hz);
+	const float ex = f.hx / r, ez = f.hz / r;         // out from the card
+	const float du = (x - f.hx) * -ez + (z - f.hz) * ex, dv = (x - f.hx) * ex + (z - f.hz) * ez;
+	if (du > -0.055f && du < 0.03f && std::fabs(dv) < 0.042f) {
+		return true;  // palm
+	}
+	const float fv[4] = { -0.030f, -0.010f, 0.010f, 0.030f };
+	const float tips[4] = { 0.085f, 0.100f, 0.098f, 0.080f };
+	for (int i = 0; i < 4; i++) {
+		if (std::fabs(dv - fv[i]) < 0.0085f && du >= 0.03f && du < tips[i]) {
+			return true;
+		}
+	}
+	const float tu = (du + 0.06f) / 0.03f, tv = (dv + 0.03f) / 0.011f;   // thumb
+	if (tu * tu + tv * tv <= 1.0f) {
+		return true;
+	}
+	return std::fabs(du + 0.02f) < 0.032f && dv > 0.0f && dv < 0.26f;  // wrist and arm
+}
+
 void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
 	float r = 0, g = 0, b = 0;
 	if (f.hand && dy < 0.0f) {
 		const float t = (f.hy - f.py) / dy;
 		if (t > 0.0f) {
 			const float x = f.px + dx * t, z = f.pz + dz * t;
-			if (f.openHand ? OnOpenHand(f, x, z) : OnHand(f, x, z)) {
+			if (f.barrier ? OnBarrierHand(f, x, z) : f.openHand ? OnOpenHand(f, x, z) : OnHand(f, x, z)) {
 				const float gr = 0.9f + 0.1f * Grain(x, z, 300.0f);
 				const float k = gr * f.handShade;
 				rgb[0] = (uint8_t)std::clamp(222 * k, 0.0f, 255.0f);
@@ -429,8 +461,13 @@ void UpdateView(uint64_t timeUs) {
 
 	if (v.hand) {
 		// The stick moves the hand; the view stays put.
-		v.handX = std::clamp(v.handX + sx * HAND_SPEED * dt, -HAND_REACH, HAND_REACH);
-		v.handZ = std::clamp(v.handZ - sy * HAND_SPEED * dt, -HAND_REACH, HAND_REACH);
+		v.handX += sx * HAND_SPEED * dt;
+		v.handZ -= sy * HAND_SPEED * dt;
+		const float r = std::sqrt(v.handX * v.handX + v.handZ * v.handZ);
+		if (r > HAND_REACH) {
+			v.handX *= HAND_REACH / r;
+			v.handZ *= HAND_REACH / r;
+		}
 	} else {
 		// The stick flies the PSP around the card, staying the same distance from it.
 		const float baseElev = std::atan2(BASE_HEIGHT, BASE_BACK);
@@ -605,7 +642,19 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 
 	Frame f{};
 	// Where the PSP is: on a sphere around the card, leaned by the tilt control.
-	const float baseDist = std::sqrt(BASE_HEIGHT * BASE_HEIGHT + BASE_BACK * BASE_BACK) * v.dist;
+	// While the blocking hand is out the PSP eases back, as a player would lean it, so the whole ring
+	// shows: at the default distance its near side (towards the player) is below the picture.
+	static float barrierPull = 0.0f;
+	static uint64_t lastPullUs = 0;
+	static bool lastBarrier = false;
+	{
+		const float pdt = lastPullUs ? std::min(0.1f, (timeUs - lastPullUs) / 1e6f) : 0.0f;
+		lastPullUs = timeUs;
+		barrierPull = std::clamp(barrierPull + (lastBarrier ? 2.5f : -2.5f) * pdt, 0.0f, 1.0f);
+	}
+	const float pullK = barrierPull * barrierPull * (3.0f - 2.0f * barrierPull);
+	const float baseDist = std::sqrt(BASE_HEIGHT * BASE_HEIGHT + BASE_BACK * BASE_BACK) *
+		(v.dist + std::max(0.0f, BARRIER_DIST - v.dist) * pullK);
 	const float elev = std::clamp(std::atan2(BASE_HEIGHT, BASE_BACK) + v.tiltPitch, 12.0f * DEG, 88.0f * DEG);
 	const float azim = v.tiltYaw;
 	f.px = baseDist * std::cos(elev) * std::sin(azim);
@@ -681,6 +730,21 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 			f.hy = hy;
 		}
 	}
+	// Far enough out, the pointing hand (stick or held mouse button) lies down along the ring to
+	// block a charge. It rests still on the table, so the line under it stays covered.
+	if (f.hand && !f.openHand) {
+		const float bx = v.mouseHand ? f.hx : v.handX, bz = v.mouseHand ? f.hz : v.handZ;
+		const float r = std::sqrt(bx * bx + bz * bz);
+		if (r > BARRIER_START) {
+			const float rr = std::max(r, BARRIER_MIN_R);
+			f.barrier = true;
+			f.hx = bx * rr / r;
+			f.hz = bz * rr / r;
+			f.hy = std::min(f.hy, HAND_LOW);
+			f.handShade = 1.0f;
+		}
+	}
+	lastBarrier = f.barrier;
 
 	std::vector<uint8_t> rgb(width * height * 3);
 	const uint32_t frameSeed = (uint32_t)(timeUs / 33333);
