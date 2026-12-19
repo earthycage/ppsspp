@@ -58,6 +58,14 @@ constexpr float ORBIT_SPEED = 150.0f * DEG;      // around the card, per second,
                                                  // quick enough to dodge shots
 constexpr float ORBIT_PITCH_SPEED = 80.0f * DEG; // up and down around it
 constexpr float LOOK_PER_SCREEN = 90.0f * DEG;   // how far a drag across the screen turns the view
+// The karaoke capture's notes (TKaraoke, table at 0x2477e0), lowest to highest: SI (B), DO (C),
+// DOW (C#), MI (E), FA (F), SOL (G). Keys 1..6 play them in that order. Its pitch finder reports
+// half the frequency it hears (bin / N * 0.5 * 11050 Hz, at 11025 Hz), so the tones are played an
+// octave above the table's values: measured in the game, they come out on its notes.
+constexpr int NUM_NOTES = 6;
+constexpr double PITCH_SCALE = 11025.0 / (0.5 * 11050.0);
+constexpr double NOTE_HZ[NUM_NOTES] = { 493.885 * PITCH_SCALE, 523.25 * PITCH_SCALE, 554.365 * PITCH_SCALE,
+	659.255 * PITCH_SCALE, 698.455 * PITCH_SCALE, 783.99 * PITCH_SCALE };
 constexpr float HOLD_TO_TICKLE = 0.2f;           // a left press held this long tickles, not slaps
 constexpr float TWIST_MAX = 50.0f * DEG;
 constexpr float TWIST_SPEED = 120.0f * DEG;
@@ -124,6 +132,10 @@ std::atomic<int> g_lookDX{ 0 }, g_lookDY{ 0 };
 std::atomic<bool> g_looking{ false };
 float g_lookLastX = 0.0f, g_lookLastY = 0.0f;  // only touched by the input thread
 std::atomic<int> g_zoomSteps{ 0 };
+// The note held on the number keys (1..6, lowest to highest), or 0: a flute-like tone in the
+// microphone, for Invizimals' karaoke captures.
+std::atomic<int> g_note{ 0 };
+std::atomic<int> g_micRate{ 11025 };
 // Until when (steady clock, microseconds) the slap's bang is in the microphone.
 std::atomic<int64_t> g_slapSoundUntil{ 0 };
 
@@ -171,6 +183,7 @@ struct Frame {
 	bool hand;
 	bool openHand;         // the mouse's slapping hand: flat and open, (hx, hz) is the palm's middle
 	bool barrier;          // the blocking hand, flat along the ring around the card, (hx, hz) its middle
+	bool radial;           // the pointing hand reaches in from outside the card, towards its middle
 	float handShade;       // brightness of the hand
 	float hx, hy, hz;      // fingertip position
 };
@@ -179,8 +192,16 @@ struct Frame {
 // player with the index fingertip at (hx, hz).
 bool OnHand(const Frame &f, float x, float z) {
 	// Left of the card the hand is mirrored, so it always reaches in from the outside.
-	const float u = f.hx < 0.0f ? x - f.hx : f.hx - x;  // across the hand, + towards the card
-	const float v = z - f.hz;            // along the hand, + back towards the wrist
+	float u = f.hx < 0.0f ? x - f.hx : f.hx - x;  // across the hand, + towards the card
+	float v = z - f.hz;            // along the hand, + back towards the wrist
+	// The tickling fingertip reaches in from outside the card, pointing at its middle, so the arm
+	// stays off the creature (the hand activity capture is lost if its body is touched).
+	const float r = std::sqrt(f.hx * f.hx + f.hz * f.hz);
+	if (f.radial && r > 0.01f) {
+		const float ex = f.hx / r, ez = f.hz / r;
+		v = (x - f.hx) * ex + (z - f.hz) * ez;
+		u = (x - f.hx) * -ez + (z - f.hz) * ex;
+	}
 	// Index finger, then the others shorter and to the right, then the palm and wrist.
 	// Pointing with the index and middle fingers; the other two are curled under the palm.
 	const float fu[2] = { 0.0f, -0.017f };
@@ -423,67 +444,20 @@ bool ScriptedView(uint64_t timeUs, View *v) {
 			else if (k == "hand") v->hand = val != 0.0f;
 			else if (k == "hand_x") v->handX = val;
 			else if (k == "hand_z") v->handZ = val;
+			else if (k == "note") SetNote((int)val, true);
+			else if (k == "ptr_x") g_pointerX = val;
+			else if (k == "ptr_y") g_pointerY = val;
+			else if (k == "ptr_down") {
+				const bool down = val != 0.0f;
+				if (down && !g_pointerDown.load()) g_pointerClicks++;
+				g_pointerDown = down;
+			}
 		}
 	}
 	return true;
 }
 
-void UpdateView(uint64_t timeUs) {
-	View &v = g_view;
-	if (!v.valid) {
-		v = View();
-		v.valid = true;
-		v.lastUs = timeUs;
-	}
-	const float dt = std::clamp((float)((double)(timeUs - v.lastUs) / 1e6), 0.0f, 0.1f);
-	v.lastUs = timeUs;
-
-	const bool wasHand = v.hand;
-	if (ScriptedView(timeUs, &v)) {
-		v.handTime = v.hand ? v.handTime + dt : 0.0f;
-		return;
-	}
-
-	float sx = 0.0f, sy = 0.0f;
-	__CtrlPeekAnalog(CTRL_STICK_RIGHT, &sx, &sy);
-	if (std::fabs(sx) < 0.15f) sx = 0.0f;
-	if (std::fabs(sy) < 0.15f) sy = 0.0f;
-
-	auto key = [](Key k) { return g_keys[(int)k].load(); };
-
-	v.hand = key(Key::HAND);
-	if (v.hand && !wasHand) {
-		// The hand comes in just in front of the card's middle.
-		v.handX = 0.0f;
-		v.handZ = 0.02f;
-	}
-	v.handTime = v.hand ? v.handTime + dt : 0.0f;
-
-	if (v.hand) {
-		// The stick moves the hand; the view stays put.
-		v.handX += sx * HAND_SPEED * dt;
-		v.handZ -= sy * HAND_SPEED * dt;
-		const float r = std::sqrt(v.handX * v.handX + v.handZ * v.handZ);
-		if (r > HAND_REACH) {
-			v.handX *= HAND_REACH / r;
-			v.handZ *= HAND_REACH / r;
-		}
-	} else {
-		// The stick flies the PSP around the card, staying the same distance from it.
-		const float baseElev = std::atan2(BASE_HEIGHT, BASE_BACK);
-		v.tiltYaw = std::remainder(v.tiltYaw + sx * ORBIT_SPEED * dt, 2.0f * PI);
-		v.tiltPitch = std::clamp(v.tiltPitch + sy * ORBIT_PITCH_SPEED * dt, 12.0f * DEG - baseElev, 88.0f * DEG - baseElev);
-	}
-
-	// The right mouse button's drag aims the camera.
-	const float lookDX = g_lookDX.exchange(0) / 1e6f, lookDY = g_lookDY.exchange(0) / 1e6f;
-	v.lookYaw += lookDX * LOOK_PER_SCREEN;
-	v.lookPitch = std::clamp(v.lookPitch - lookDY * LOOK_PER_SCREEN, 0.0f, MAX_LOOK_UP);
-	// Looking all the way back down brings the card back to the middle of the picture.
-	if (!g_looking.load() && v.lookPitch < 4.0f * DEG) {
-		v.lookYaw = std::remainder(v.lookYaw, 2.0f * PI) * std::max(0.0f, 1.0f - 6.0f * dt);
-	}
-
+void UpdateMouseHand(View &v, float dt) {
 	// The mouse hand: a quick left click slaps, holding the button tickles.
 	auto startHand = [&](bool slap) {
 		v.mouseHand = true;
@@ -531,6 +505,67 @@ void UpdateView(uint64_t timeUs) {
 			}
 		}
 	}
+}
+
+void UpdateView(uint64_t timeUs) {
+	View &v = g_view;
+	if (!v.valid) {
+		v = View();
+		v.valid = true;
+		v.lastUs = timeUs;
+	}
+	const float dt = std::clamp((float)((double)(timeUs - v.lastUs) / 1e6), 0.0f, 0.1f);
+	v.lastUs = timeUs;
+
+	const bool wasHand = v.hand;
+	if (ScriptedView(timeUs, &v)) {
+		v.handTime = v.hand ? v.handTime + dt : 0.0f;
+		// Test scripts can drive the mouse hand too (ptr_x, ptr_y, ptr_down).
+		UpdateMouseHand(v, dt);
+		return;
+	}
+
+	float sx = 0.0f, sy = 0.0f;
+	__CtrlPeekAnalog(CTRL_STICK_RIGHT, &sx, &sy);
+	if (std::fabs(sx) < 0.15f) sx = 0.0f;
+	if (std::fabs(sy) < 0.15f) sy = 0.0f;
+
+	auto key = [](Key k) { return g_keys[(int)k].load(); };
+
+	v.hand = key(Key::HAND);
+	if (v.hand && !wasHand) {
+		// The hand comes in just in front of the card's middle.
+		v.handX = 0.0f;
+		v.handZ = 0.02f;
+	}
+	v.handTime = v.hand ? v.handTime + dt : 0.0f;
+
+	if (v.hand) {
+		// The stick moves the hand; the view stays put.
+		v.handX += sx * HAND_SPEED * dt;
+		v.handZ -= sy * HAND_SPEED * dt;
+		const float r = std::sqrt(v.handX * v.handX + v.handZ * v.handZ);
+		if (r > HAND_REACH) {
+			v.handX *= HAND_REACH / r;
+			v.handZ *= HAND_REACH / r;
+		}
+	} else {
+		// The stick flies the PSP around the card, staying the same distance from it.
+		const float baseElev = std::atan2(BASE_HEIGHT, BASE_BACK);
+		v.tiltYaw = std::remainder(v.tiltYaw + sx * ORBIT_SPEED * dt, 2.0f * PI);
+		v.tiltPitch = std::clamp(v.tiltPitch + sy * ORBIT_PITCH_SPEED * dt, 12.0f * DEG - baseElev, 88.0f * DEG - baseElev);
+	}
+
+	// The right mouse button's drag aims the camera.
+	const float lookDX = g_lookDX.exchange(0) / 1e6f, lookDY = g_lookDY.exchange(0) / 1e6f;
+	v.lookYaw += lookDX * LOOK_PER_SCREEN;
+	v.lookPitch = std::clamp(v.lookPitch - lookDY * LOOK_PER_SCREEN, 0.0f, MAX_LOOK_UP);
+	// Looking all the way back down brings the card back to the middle of the picture.
+	if (!g_looking.load() && v.lookPitch < 4.0f * DEG) {
+		v.lookYaw = std::remainder(v.lookYaw, 2.0f * PI) * std::max(0.0f, 1.0f - 6.0f * dt);
+	}
+
+	UpdateMouseHand(v, dt);
 
 	v.shakeTime = key(Key::SHAKE) ? v.shakeTime + dt : 0.0f;
 
@@ -550,6 +585,20 @@ void UpdateView(uint64_t timeUs) {
 bool IsSelected() {
 	// Also the default while no camera has been chosen, so a fresh install can play camera games.
 	return g_Config.sCameraDevice == DEVICE_NAME || g_Config.sCameraDevice.empty();
+}
+
+void SetNote(int note, bool down) {
+	if (down) {
+		g_note = note;
+	} else if (g_note.load() == note) {
+		g_note = 0;
+	}
+}
+
+void SetMicRate(int hz) {
+	if (hz > 0) {
+		g_micRate = hz;
+	}
 }
 
 void SetKey(Key key, bool down) {
@@ -605,6 +654,21 @@ bool MixSlapSound(uint8_t *samples, int sizeBytes) {
 	}
 	const bool slap = g_slapSoundUntil.load() > NowUs();
 	const bool blow = g_keys[(int)Key::BLOW].load();
+	const int note = g_note.load();
+	if (!slap && !blow && note > 0 && note <= NUM_NOTES) {
+		// A steady tone at the note's pitch, with a little of its octave, like a whistle or flute.
+		// The karaoke capture finds the loudest frequency and accepts it within 100 Hz of the note.
+		static double phase = 0.0;
+		const double step = 2.0 * 3.14159265358979 * NOTE_HZ[note - 1] / std::max(1000, g_micRate.load());
+		for (int i = 0; i + 1 < sizeBytes; i += 2) {
+			phase += step;
+			if (phase > 2.0 * 3.14159265358979) phase -= 2.0 * 3.14159265358979;
+			const int16_t sample = (int16_t)(12000.0 * std::sin(phase) + 2500.0 * std::sin(2.0 * phase));
+			samples[i] = (uint8_t)(sample & 0xFF);
+			samples[i + 1] = (uint8_t)((sample >> 8) & 0xFF);
+		}
+		return true;
+	}
 	if (!slap && !blow) {
 		return false;
 	}
@@ -724,6 +788,7 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 				// sparkle to differ from the last frame on every frame: the fingertip's shade
 				// alternates, so it does even at the ends of its wiggle.
 				f.handShade = ((int)(v.slapTime * 30.0f) & 1) ? 0.8f : 1.0f;
+				f.radial = true;
 			}
 			f.hx = std::clamp(f.px + dx * t + wiggle, -MOUSE_REACH, MOUSE_REACH);
 			f.hz = std::clamp(f.pz + dz * t, -MOUSE_REACH, MOUSE_REACH);

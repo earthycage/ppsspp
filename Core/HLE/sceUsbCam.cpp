@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -78,6 +79,23 @@ static UsbCamControls controls;
 static int lensCallback = -1;
 static bool videoReadPending = false;
 static u32 lastMicReadSize = 0;
+static u32 lastMicReadAddr = 0;
+static bool virtualMicFilled = false;  // whether the virtual camera has written the last read
+
+// With the virtual camera and no host microphone, a read hears silence, plus the virtual camera's
+// slaps, blowing and notes, so those work with no microphone plugged in. Written once per read.
+static void FillVirtualMic() {
+	if (virtualMicFilled || !VirtualCamera::IsSelected() || Microphone::isHaveDevice() || lastMicReadSize == 0 ||
+		!Memory::IsValidRange(lastMicReadAddr, lastMicReadSize)) {
+		return;
+	}
+	virtualMicFilled = true;
+	u8 *buf = Memory::GetPointerWriteUnchecked(lastMicReadAddr);
+	memset(buf, 0, lastMicReadSize);
+	VirtualCamera::SetMicRate(config->micParam.frequency != 0 ? config->micParam.frequency : 44100);
+	VirtualCamera::MixSlapSound(buf, (int)lastMicReadSize);
+	NotifyMemInfo(MemBlockFlags::WRITE, lastMicReadAddr, lastMicReadSize, "VirtualCameraMic");
+}
 static u64 micReadStartUs = 0;
 static bool stillPending = false;
 static u32 stillSize = 0;
@@ -104,6 +122,7 @@ void __UsbCamInit() {
 	lensCallback = -1;
 	videoReadPending = false;
 	lastMicReadSize = 0;
+	lastMicReadAddr = 0;
 	micReadStartUs = 0;
 	stillPending = false;
 	stillSize = 0;
@@ -268,6 +287,8 @@ static int sceUsbCamReadMic(u32 bufAddr, u32 size) {
 
 	INFO_LOG(Log::HLE, "sceUsbCamReadMic: size: %d", size);
 	lastMicReadSize = size;
+	lastMicReadAddr = bufAddr;
+	virtualMicFilled = false;
 	micReadStartUs = CoreTiming::GetGlobalTimeUs();
 	return __MicInput(size >> 1, config->micParam.frequency, bufAddr, CAMERAMIC, false);
 }
@@ -277,8 +298,9 @@ static int sceUsbCamWaitReadMicEnd() {
 	if (__MicWaitInputEnd(lastMicReadSize)) {
 		return hleLogDebug(Log::HLE, lastMicReadSize, "waiting");
 	}
-	// Without a host mic the read never fills, but the camera's mic is real-time: wait until the
-	// samples would have arrived, so a reader thread doesn't spin.
+	FillVirtualMic();
+	// The camera's mic is real-time: wait until the samples would have arrived, so a reader thread
+	// doesn't spin.
 	const u32 frequency = config->micParam.frequency != 0 ? config->micParam.frequency : 44100;
 	const u64 dueUs = micReadStartUs + (u64)lastMicReadSize * 1000000ULL / 2 / frequency;
 	const u64 nowUs = CoreTiming::GetGlobalTimeUs();
@@ -289,6 +311,17 @@ static int sceUsbCamWaitReadMicEnd() {
 }
 
 static int sceUsbCamGetMicDataLength() {
+	// Without a host mic nothing arrives. The virtual camera's mic fills in real time instead: some
+	// games (Invizimals) wait for the length to reach the read's size rather than waiting for its end.
+	if (VirtualCamera::IsSelected() && !Microphone::isHaveDevice() && lastMicReadSize > 0) {
+		const u32 frequency = config->micParam.frequency != 0 ? config->micParam.frequency : 44100;
+		const u64 elapsedUs = CoreTiming::GetGlobalTimeUs() - micReadStartUs;
+		const u64 bytes = std::min<u64>(lastMicReadSize, elapsedUs * frequency * 2 / 1000000ULL) & ~1ULL;
+		if (bytes >= lastMicReadSize) {
+			FillVirtualMic();
+		}
+		return (int)bytes;
+	}
 	return Microphone::getReadMicDataLength();
 }
 

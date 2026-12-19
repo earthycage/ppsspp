@@ -41,6 +41,8 @@
 //  - "Virtual camera: closer/farther" (hold): moves the PSP towards or away from the card.
 //  - "Virtual camera: blow into the microphone" (hold): steady noise in the microphone, for the
 //    blowing captures, without a real microphone.
+//  - Number keys 1-6 (hold): a whistled note in the microphone, lowest to highest (B, C, C#, E, F,
+//    G), for Invizimals' singing captures.
 //  - "Virtual camera: shake" (hold): shakes the PSP from side to side, which charges the wall in
 //    Invizimals' blocking captures.
 // Made for Invizimals, but any camera game gets a picture.
@@ -87,6 +89,13 @@ void Zoom(int steps);
 // Mixes the sound of a slap, or of blowing while that key is held, into 16-bit mono microphone samples.
 // Returns whether it did. Safe to call from any thread.
 bool MixSlapSound(uint8_t *samples, int sizeBytes);
+
+// From the number keys 1..6: holds a note (lowest to highest) in the microphone while down, for
+// Invizimals' singing captures.
+void SetNote(int note, bool down);
+
+// The rate the game reads the microphone at, so the notes come out at the right pitch.
+void SetMicRate(int hz);
 
 // Starts the view facing the card again (on a new capture).
 void Reset();

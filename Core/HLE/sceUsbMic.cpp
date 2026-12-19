@@ -463,6 +463,7 @@ u32 __MicInput(u32 maxSamples, u32 sampleRate, u32 bufAddr, MICTYPE type, bool b
 	}
 	curSampleRate = sampleRate;
 	curChannels = 1;
+	VirtualCamera::SetMicRate((int)sampleRate);
 	curTargetAddr = bufAddr;
 	int size = maxSamples << 1;
 	if (!audioBuf) {

@@ -1313,6 +1313,12 @@ bool EmuScreen::key(const KeyInput &key) {
 		} else if (key.keyCode == NKCODE_EXT_MOUSEBUTTON_4 || key.keyCode == NKCODE_EXT_MOUSEBUTTON_5) {
 			VirtualCamera::SetKey(VirtualCamera::Key::SHAKE, down);
 		}
+		// The number keys (top row or keypad) 1..6 hold a note in the microphone, lowest to highest.
+		if (key.keyCode >= NKCODE_1 && key.keyCode <= NKCODE_6) {
+			VirtualCamera::SetNote(key.keyCode - NKCODE_1 + 1, down);
+		} else if (key.keyCode >= NKCODE_NUMPAD_1 && key.keyCode <= NKCODE_NUMPAD_6) {
+			VirtualCamera::SetNote(key.keyCode - NKCODE_NUMPAD_1 + 1, down);
+		}
 	}
 		// Don't type the chat hotkey into the chat it just opened.
 	if ((key.flags & KeyInputFlags::CHAR) && time_now_d() < ignoreCharsUntil_) {
