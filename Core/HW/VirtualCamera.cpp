@@ -135,6 +135,7 @@ int CardSample(float x, float y) {
 struct Frame {
 	float px, py, pz;      // camera position
 	bool hand;
+	bool openHand;         // the mouse's slapping hand: flat and open, (hx, hz) is the palm's middle
 	float hx, hy, hz;      // fingertip position
 };
 
@@ -164,13 +165,35 @@ bool OnHand(const Frame &f, float x, float z) {
 	return std::fabs(u + 0.024f) < 0.028f && v > 0.095f && v < 0.20f;  // wrist and arm
 }
 
+// The slapping hand: an open palm big enough to cover the whole card, fingers spread away from
+// the player, the wrist and arm coming in from the player's side.
+bool OnOpenHand(const Frame &f, float x, float z) {
+	const float du = x - f.hx, dv = z - f.hz;
+	const float pu = du / 0.068f, pv = dv / 0.072f;
+	if (pu * pu + pv * pv <= 1.0f) {
+		return true;
+	}
+	const float fingers[4] = { -0.046f, -0.016f, 0.014f, 0.042f };
+	const float tips[4] = { -0.125f, -0.145f, -0.140f, -0.115f };
+	for (int i = 0; i < 4; i++) {
+		if (std::fabs(du - fingers[i]) < 0.012f && dv < -0.03f && dv > tips[i]) {
+			return true;
+		}
+	}
+	const float tu = (du - 0.078f) / 0.016f, tv = (dv + 0.01f) / 0.042f;  // thumb
+	if (tu * tu + tv * tv <= 1.0f) {
+		return true;
+	}
+	return std::fabs(du) < 0.042f && dv > 0.0f && dv < 0.30f;  // wrist and arm
+}
+
 void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
 	float r = 0, g = 0, b = 0;
 	if (f.hand && dy < 0.0f) {
 		const float t = (f.hy - f.py) / dy;
 		if (t > 0.0f) {
 			const float x = f.px + dx * t, z = f.pz + dz * t;
-			if (OnHand(f, x, z)) {
+			if (f.openHand ? OnOpenHand(f, x, z) : OnHand(f, x, z)) {
 				const float gr = 0.9f + 0.1f * Grain(x, z, 300.0f);
 				rgb[0] = (uint8_t)std::clamp(222 * gr, 0.0f, 255.0f);
 				rgb[1] = (uint8_t)std::clamp(170 * gr, 0.0f, 255.0f);
@@ -480,15 +503,16 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 			const float k = std::min(1.0f, v.slapTime / SLAP_TIME);
 			hy = HAND_HIGH + (HAND_LOW - HAND_HIGH) * k * k;
 		}
-		// The palm goes where the pointer is, on the hand's own height (the fingertip is 8 cm on).
+		// The palm's middle goes where the pointer is, on the hand's own height.
 		const float ox = (v.ptrX * 2.0f - 1.0f) * tanH;
 		const float oy = (1.0f - v.ptrY * 2.0f) * tanV;
 		const float dx = fx + rx * ox + ux * oy, dy = fy + ry * ox + uy * oy, dz = fz + rz * ox + uz * oy;
 		if (dy < 0.0f && hy < f.py) {
 			const float t = (hy - f.py) / dy;
 			f.hand = true;
+			f.openHand = true;
 			f.hx = std::clamp(f.px + dx * t, -MOUSE_REACH, MOUSE_REACH);
-			f.hz = std::clamp(f.pz + dz * t - 0.08f, -MOUSE_REACH, MOUSE_REACH);
+			f.hz = std::clamp(f.pz + dz * t, -MOUSE_REACH, MOUSE_REACH);
 			f.hy = hy;
 		}
 	}
@@ -510,7 +534,7 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 			const float n = ((Hash(px * 7919u + py * 104729u + frameSeed * 2654435761u) & 0xFF) / 255.0f - 0.5f) * 6.0f;
 			uint8_t *o = &rgb[(py * width + px) * 3];
 			for (int k = 0; k < 3; k++) {
-				o[k] = (uint8_t)std::clamp(acc[k] / 2.0f + n, 0.0f, 255.0f);
+				o[k] = (uint8_t)std::clamp(acc[k] / 4.0f + n, 0.0f, 255.0f);
 			}
 		}
 	}
