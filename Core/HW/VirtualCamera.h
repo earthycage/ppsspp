@@ -25,15 +25,18 @@
 // panels on the walls around it, as seen from a PSP held over the table.
 //
 // Controls (all mappable in Control mapping):
-//  - Right analog stick: look around the room (pull back down to return to the card).
+//  - Right analog stick: flies the PSP around the card, all the way round and higher or lower,
+//    always facing it.
 //  - "Virtual camera: hand" (hold): your hand appears over the card; the right stick moves it.
-//  - Mouse: a left click on the game screen slaps a hand down on that spot and lifts it again,
-//    with the bang a slap on the table makes in the microphone (Invizimals' "crush" captures
-//    listen for that). Holding the right button puts a wiggling fingertip under the pointer, for
-//    tickling: the "hand activity" captures want movement on the sparkle beside the creature and
-//    none on its body.
-//    The wheel moves the PSP closer to or farther from the card.
-//  - "Virtual camera: tilt" (hold): the right stick tilts the PSP around the card.
+//  - Mouse, over the game screen:
+//    - Right button, dragged: aims the camera, to look around the room. Looking back down to the
+//      card brings it back to the middle of the picture.
+//    - Left click: slaps a hand down on that spot and lifts it again, with the bang a slap on the
+//      table makes in the microphone (Invizimals' "crush" captures listen for that).
+//    - Left button held: a wiggling fingertip under the pointer, for tickling. The "hand activity"
+//      captures want movement on the sparkle beside the creature and none on its body.
+//    - Wheel: moves the PSP closer to or farther from the card.
+//  - "Virtual camera: tilt" (hold): kept for old mappings; the stick flies the PSP either way.
 //  - "Virtual camera: twist left/right" (hold): rotates the PSP, springing back on release.
 //  - "Virtual camera: closer/farther" (hold): moves the PSP towards or away from the card.
 //  - "Virtual camera: blow into the microphone" (hold): steady noise in the microphone, for the
@@ -68,11 +71,16 @@ bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vecto
 // From the control mapper: one of the virtual camera keys went down or up.
 void SetKey(Key key, bool down);
 
-// From the mouse, in 0..1 across and down the game screen. A slap comes down and lifts again by
-// itself; otherwise the hand stays down until PointerUp().
-void PointerDown(float x, float y, bool slap);
+// From the mouse's left button, in 0..1 across and down the game screen. Released quickly it's a
+// slap, which comes down and lifts again by itself; held, the fingertip stays until PointerUp().
+void PointerDown(float x, float y);
 void PointerMove(float x, float y);
 void PointerUp();
+// From the mouse's right button, in 0..1 across and down the game screen: dragging aims the camera.
+void LookDown(float x, float y);
+void LookMove(float x, float y);
+void LookUp();
+
 // From the mouse wheel: positive steps move the PSP away from the card.
 void Zoom(int steps);
 

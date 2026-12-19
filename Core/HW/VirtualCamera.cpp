@@ -53,11 +53,12 @@ constexpr float TABLE_THICK = 0.035f;
 constexpr float FLOOR_Y = -0.74f;
 constexpr float H_FOV = 58.0f * DEG;  // about the PSP camera's
 
-constexpr float LOOK_YAW_SPEED = 100.0f * DEG;   // per second, full stick
-constexpr float LOOK_PITCH_SPEED = 70.0f * DEG;
 constexpr float MAX_LOOK_UP = 80.0f * DEG;       // from the card to a bit above the horizon
-constexpr float TILT_RANGE = 45.0f * DEG;        // how far the tilt control leans the PSP
-constexpr float TILT_SPEED = 500.0f * DEG;       // per second: quick enough to dodge shots
+constexpr float ORBIT_SPEED = 150.0f * DEG;      // around the card, per second, full stick:
+                                                 // quick enough to dodge shots
+constexpr float ORBIT_PITCH_SPEED = 80.0f * DEG; // up and down around it
+constexpr float LOOK_PER_SCREEN = 90.0f * DEG;   // how far a drag across the screen turns the view
+constexpr float HOLD_TO_TICKLE = 0.2f;           // a left press held this long tickles, not slaps
 constexpr float TWIST_MAX = 50.0f * DEG;
 constexpr float TWIST_SPEED = 120.0f * DEG;
 constexpr float DIST_MIN = 0.45f, DIST_MAX = 3.0f, DIST_SPEED = 1.2f;  // multiples of the default
@@ -97,6 +98,8 @@ struct View {
 	bool slap = false;  // lifts by itself, rather than when the button is released
 	uint32_t clicks = 0;
 	float shakeTime = 0.0f;  // while the shake key is held
+	bool pressing = false;   // the left button is down, not yet a slap or a tickle
+	float pressTime = 0.0f;
 	float ptrX = 0.5f, ptrY = 0.5f;
 };
 
@@ -107,7 +110,10 @@ std::atomic<bool> g_keys[(int)Key::COUNT];
 std::atomic<bool> g_pointerDown{ false };
 std::atomic<uint32_t> g_pointerClicks{ 0 };  // counts presses, so a click between two frames still slaps
 std::atomic<float> g_pointerX{ 0.5f }, g_pointerY{ 0.5f };
-std::atomic<bool> g_pointerSlap{ true };
+// The right button's drag, in millionths of the screen, waiting for the next frame.
+std::atomic<int> g_lookDX{ 0 }, g_lookDY{ 0 };
+std::atomic<bool> g_looking{ false };
+float g_lookLastX = 0.0f, g_lookLastY = 0.0f;  // only touched by the input thread
 std::atomic<int> g_zoomSteps{ 0 };
 // Until when (steady clock, microseconds) the slap's bang is in the microphone.
 std::atomic<int64_t> g_slapSoundUntil{ 0 };
@@ -425,30 +431,47 @@ void UpdateView(uint64_t timeUs) {
 		// The stick moves the hand; the view stays put.
 		v.handX = std::clamp(v.handX + sx * HAND_SPEED * dt, -HAND_REACH, HAND_REACH);
 		v.handZ = std::clamp(v.handZ - sy * HAND_SPEED * dt, -HAND_REACH, HAND_REACH);
-	} else if (key(Key::TILT)) {
-		// The stick leans the PSP around the card, as far as it's pushed.
-		v.tiltYaw = Approach(v.tiltYaw, sx * TILT_RANGE, TILT_SPEED * dt);
-		v.tiltPitch = Approach(v.tiltPitch, -sy * TILT_RANGE, TILT_SPEED * dt);
 	} else {
-		v.tiltYaw = Approach(v.tiltYaw, 0.0f, TILT_SPEED * dt);
-		v.tiltPitch = Approach(v.tiltPitch, 0.0f, TILT_SPEED * dt);
-		v.lookYaw += sx * LOOK_YAW_SPEED * dt;
-		v.lookPitch = std::clamp(v.lookPitch + sy * LOOK_PITCH_SPEED * dt, 0.0f, MAX_LOOK_UP);
-		// Looking all the way back down brings the card back to the middle of the picture.
-		if (sx == 0.0f && v.lookPitch < 4.0f * DEG) {
-			v.lookYaw = std::remainder(v.lookYaw, 2.0f * PI) * std::max(0.0f, 1.0f - 6.0f * dt);
-		}
+		// The stick flies the PSP around the card, staying the same distance from it.
+		const float baseElev = std::atan2(BASE_HEIGHT, BASE_BACK);
+		v.tiltYaw = std::remainder(v.tiltYaw + sx * ORBIT_SPEED * dt, 2.0f * PI);
+		v.tiltPitch = std::clamp(v.tiltPitch + sy * ORBIT_PITCH_SPEED * dt, 12.0f * DEG - baseElev, 88.0f * DEG - baseElev);
 	}
 
-	// The mouse hand: a click slaps, holding keeps it on the table where the pointer is.
-	const uint32_t clicks = g_pointerClicks.load();
-	if (clicks != v.clicks) {
-		v.clicks = clicks;
+	// The right mouse button's drag aims the camera.
+	const float lookDX = g_lookDX.exchange(0) / 1e6f, lookDY = g_lookDY.exchange(0) / 1e6f;
+	v.lookYaw += lookDX * LOOK_PER_SCREEN;
+	v.lookPitch = std::clamp(v.lookPitch - lookDY * LOOK_PER_SCREEN, 0.0f, MAX_LOOK_UP);
+	// Looking all the way back down brings the card back to the middle of the picture.
+	if (!g_looking.load() && v.lookPitch < 4.0f * DEG) {
+		v.lookYaw = std::remainder(v.lookYaw, 2.0f * PI) * std::max(0.0f, 1.0f - 6.0f * dt);
+	}
+
+	// The mouse hand: a quick left click slaps, holding the button tickles.
+	auto startHand = [&](bool slap) {
 		v.mouseHand = true;
 		v.slapTime = 0.0f;
 		v.lifting = false;
 		v.liftTime = 0.0f;
-		v.slap = g_pointerSlap.load();
+		v.slap = slap;
+	};
+	const uint32_t clicks = g_pointerClicks.load();
+	if (clicks != v.clicks) {
+		v.clicks = clicks;
+		v.pressing = true;
+		v.pressTime = 0.0f;
+	}
+	if (v.pressing) {
+		v.pressTime += dt;
+		if (!g_pointerDown.load()) {
+			v.pressing = false;
+			if (!v.mouseHand || v.slap) {
+				startHand(true);
+			}
+		} else if (v.pressTime >= HOLD_TO_TICKLE) {
+			v.pressing = false;
+			startHand(false);
+		}
 	}
 	if (v.mouseHand) {
 		v.ptrX = g_pointerX.load();
@@ -498,10 +521,9 @@ void SetKey(Key key, bool down) {
 	}
 }
 
-void PointerDown(float x, float y, bool slap) {
+void PointerDown(float x, float y) {
 	g_pointerX = std::clamp(x, 0.0f, 1.0f);
 	g_pointerY = std::clamp(y, 0.0f, 1.0f);
-	g_pointerSlap = slap;
 	g_pointerDown = true;
 
 	g_pointerClicks++;
@@ -514,6 +536,26 @@ void PointerMove(float x, float y) {
 
 void PointerUp() {
 	g_pointerDown = false;
+}
+
+void LookDown(float x, float y) {
+	g_lookLastX = x;
+	g_lookLastY = y;
+	g_looking = true;
+}
+
+void LookMove(float x, float y) {
+	if (!g_looking.load()) {
+		return;
+	}
+	g_lookDX += (int)((x - g_lookLastX) * 1e6f);
+	g_lookDY += (int)((y - g_lookLastY) * 1e6f);
+	g_lookLastX = x;
+	g_lookLastY = y;
+}
+
+void LookUp() {
+	g_looking = false;
 }
 
 void Zoom(int steps) {

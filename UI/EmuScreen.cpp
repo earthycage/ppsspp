@@ -1359,8 +1359,8 @@ bool EmuScreen::touch(const TouchInput &touch) {
 		}
 	}
 
-	// The virtual camera's hand follows the mouse over the game: the left button slaps, the right
-	// one holds the hand down.
+	// The virtual camera's mouse controls over the game: the left button slaps (or, held, tickles),
+	// dragging with the right one aims the camera.
 	if (VirtualCamera::IsSelected() && (touch.flags & TouchInputFlags::MOUSE)) {
 		const Bounds screen = PSPScreenBounds();
 		if (screen.w > 0.0f && screen.h > 0.0f) {
@@ -1368,14 +1368,23 @@ bool EmuScreen::touch(const TouchInput &touch) {
 			const float ny = (touch.y - screen.y) / screen.h;
 			const bool inside = nx >= 0.0f && nx <= 1.0f && ny >= 0.0f && ny <= 1.0f;
 			if (touch.flags & TouchInputFlags::DOWN) {
-				if ((touch.buttons & 3) && inside) {
-					VirtualCamera::PointerDown(nx, ny, (touch.buttons & 1) != 0);
+				if ((touch.buttons & 1) && inside) {
+					VirtualCamera::PointerDown(nx, ny);
+				}
+				if ((touch.buttons & 2) && inside) {
+					VirtualCamera::LookDown(nx, ny);
 				}
 			} else if (touch.flags & TouchInputFlags::MOVE) {
 				VirtualCamera::PointerMove(nx, ny);
+				VirtualCamera::LookMove(nx, ny);
 			}
-			if ((touch.flags & TouchInputFlags::UP) && (touch.buttons & 3)) {
-				VirtualCamera::PointerUp();
+			if (touch.flags & TouchInputFlags::UP) {
+				if (touch.buttons & 1) {
+					VirtualCamera::PointerUp();
+				}
+				if (touch.buttons & 2) {
+					VirtualCamera::LookUp();
+				}
 			}
 		}
 	}
