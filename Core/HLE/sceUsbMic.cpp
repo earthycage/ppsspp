@@ -112,9 +112,11 @@ static void __MicBlockingResume(u64 userdata, int cyclesLate) {
 			__KernelResumeThreadFromWait(threadID, ret);
 			iter = waitingThreads.erase(iter);
 		} else {
+			// With the virtual camera there's no mic to stand in for, so hear silence (and its slaps).
+			const bool silent = VirtualCamera::IsSelected();
 			for (int i = 0; i < iter->needSize; i++) {
 				if (Memory::IsValidAddress(iter->addr + i)) {
-					Memory::WriteUnchecked_U8(i & 0xFF, iter->addr + i);
+					Memory::WriteUnchecked_U8(silent ? 0 : (i & 0xFF), iter->addr + i);
 				}
 			}
 			MixSlapIntoGuest(iter->addr, (u32)iter->needSize);

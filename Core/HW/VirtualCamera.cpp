@@ -153,6 +153,7 @@ struct Frame {
 	float px, py, pz;      // camera position
 	bool hand;
 	bool openHand;         // the mouse's slapping hand: flat and open, (hx, hz) is the palm's middle
+	float handShade;       // brightness of the hand
 	float hx, hy, hz;      // fingertip position
 };
 
@@ -212,9 +213,10 @@ void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
 			const float x = f.px + dx * t, z = f.pz + dz * t;
 			if (f.openHand ? OnOpenHand(f, x, z) : OnHand(f, x, z)) {
 				const float gr = 0.9f + 0.1f * Grain(x, z, 300.0f);
-				rgb[0] = (uint8_t)std::clamp(222 * gr, 0.0f, 255.0f);
-				rgb[1] = (uint8_t)std::clamp(170 * gr, 0.0f, 255.0f);
-				rgb[2] = (uint8_t)std::clamp(138 * gr, 0.0f, 255.0f);
+				const float k = gr * f.handShade;
+				rgb[0] = (uint8_t)std::clamp(222 * k, 0.0f, 255.0f);
+				rgb[1] = (uint8_t)std::clamp(170 * k, 0.0f, 255.0f);
+				rgb[2] = (uint8_t)std::clamp(138 * k, 0.0f, 255.0f);
 				return;
 			}
 		}
@@ -515,13 +517,18 @@ void Zoom(int steps) {
 }
 
 bool MixSlapSound(uint8_t *samples, int sizeBytes) {
-	const int64_t left = g_slapSoundUntil.load() - NowUs();
-	if (left <= 0 || !IsSelected()) {
+	if (!IsSelected()) {
 		return false;
 	}
-	// A loud burst of noise.
+	const bool slap = g_slapSoundUntil.load() > NowUs();
+	const bool blow = g_keys[(int)Key::BLOW].load();
+	if (!slap && !blow) {
+		return false;
+	}
+	// A loud burst of noise for a slap, steadier and quieter for blowing (wind_blow wants its
+	// level over 1200).
 	static uint32_t seed = 12345;
-	const float level = 24000.0f;
+	const float level = slap ? 24000.0f : 9000.0f;
 	for (int i = 0; i + 1 < sizeBytes; i += 2) {
 		seed = seed * 1664525u + 1013904223u;
 		const int v = (int)(((int)(seed >> 16) - 32768) / 32768.0f * level);
@@ -578,6 +585,7 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 	// The hand taps up and down and wiggles a little, as a hand tickling the creature would. It
 	// first comes down from above, like a slap.
 	f.hand = v.hand;
+	f.handShade = 1.0f;
 	f.hx = v.handX + 0.018f * std::sin(v.handTime * 2.0f * PI * 4.0f);
 	f.hz = v.handZ;
 	f.hy = 0.022f + 0.018f * (0.5f + 0.5f * std::sin(v.handTime * 2.0f * PI * 3.0f));
@@ -609,6 +617,12 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 			const float t = (hy - f.py) / dy;
 			f.hand = true;
 			f.openHand = v.slap;
+			if (!v.slap) {
+				// Invizimals' tickle capture (TCaptureHandActivity) wants its 20 pixel patch on the
+				// sparkle to differ from the last frame on every frame: the fingertip's shade
+				// alternates, so it does even at the ends of its wiggle.
+				f.handShade = ((int)(v.slapTime * 30.0f) & 1) ? 0.8f : 1.0f;
+			}
 			f.hx = std::clamp(f.px + dx * t + wiggle, -MOUSE_REACH, MOUSE_REACH);
 			f.hz = std::clamp(f.pz + dz * t, -MOUSE_REACH, MOUSE_REACH);
 			f.hy = hy;

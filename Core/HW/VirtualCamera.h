@@ -36,6 +36,8 @@
 //  - "Virtual camera: tilt" (hold): the right stick tilts the PSP around the card.
 //  - "Virtual camera: twist left/right" (hold): rotates the PSP, springing back on release.
 //  - "Virtual camera: closer/farther" (hold): moves the PSP towards or away from the card.
+//  - "Virtual camera: blow into the microphone" (hold): steady noise in the microphone, for the
+//    blowing captures, without a real microphone.
 // Made for Invizimals, but any camera game gets a picture.
 namespace VirtualCamera {
 
@@ -49,6 +51,7 @@ enum class Key {
 	TWIST_RIGHT,
 	CLOSER,
 	FARTHER,
+	BLOW,
 	COUNT,
 };
 
@@ -70,7 +73,7 @@ void PointerUp();
 // From the mouse wheel: positive steps move the PSP away from the card.
 void Zoom(int steps);
 
-// Mixes the sound of a slap, while one is happening, into 16-bit mono microphone samples.
+// Mixes the sound of a slap, or of blowing while that key is held, into 16-bit mono microphone samples.
 // Returns whether it did. Safe to call from any thread.
 bool MixSlapSound(uint8_t *samples, int sizeBytes);
 

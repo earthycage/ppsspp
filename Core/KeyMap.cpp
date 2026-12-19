@@ -524,6 +524,7 @@ const KeyMap_IntStrPair psp_button_names[] = {
 	{VIRTKEY_VCAM_TWIST_RIGHT, "Virtual camera: twist right"},
 	{VIRTKEY_VCAM_CLOSER, "Virtual camera: closer"},
 	{VIRTKEY_VCAM_FARTHER, "Virtual camera: farther"},
+	{VIRTKEY_VCAM_BLOW, "Virtual camera: blow into the microphone"},
 
 #ifdef OPENXR
 	{VIRTKEY_VR_CAMERA_ADJUST, "VR camera adjust"},
