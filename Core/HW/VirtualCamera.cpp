@@ -65,7 +65,11 @@ constexpr float HAND_REACH = 0.11f;              // how far from the card centre
 // A slap: the hand comes down from above the table, close to the camera, and lifts away again.
 constexpr float HAND_HIGH = 0.10f;               // where a slap starts, above the table
 constexpr float HAND_LOW = 0.012f;               // resting on the creature
-constexpr float SLAP_TIME = 0.08f, SLAP_HOLD = 0.06f, LIFT_TIME = 0.12f;
+// Invizimals' crush capture (TCaptureCrush) only captures on frames where the card can't be
+// seen, if the card has been hidden for under 0.3 s and the microphone is loud. A loud frame
+// with the card in view scares the creature off instead. So the slap is quick, and its bang is
+// only heard while the palm is down on the card.
+constexpr float SLAP_TIME = 0.06f, SLAP_HOLD = 0.10f, LIFT_TIME = 0.06f;
 constexpr float MOUSE_REACH = 0.25f;
 
 // The colours Invizimals tunes to, from its own reference swatches (as the PSP camera saw them):
@@ -105,7 +109,6 @@ std::atomic<bool> g_pointerSlap{ true };
 std::atomic<int> g_zoomSteps{ 0 };
 // Until when (steady clock, microseconds) the slap's bang is in the microphone.
 std::atomic<int64_t> g_slapSoundUntil{ 0 };
-constexpr int64_t SLAP_SOUND_US = 250000;
 
 int64_t NowUs() {
 	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -446,7 +449,13 @@ void UpdateView(uint64_t timeUs) {
 	if (v.mouseHand) {
 		v.ptrX = g_pointerX.load();
 		v.ptrY = g_pointerY.load();
+		const float before = v.slapTime;
 		v.slapTime += dt;
+		// The bang: from the moment the palm reaches the table until it starts to lift.
+		if (v.slap && before < SLAP_TIME && v.slapTime >= SLAP_TIME) {
+			const float left = SLAP_TIME + SLAP_HOLD - v.slapTime;
+			g_slapSoundUntil = NowUs() + (int64_t)(std::max(left, 0.03f) * 1e6f);
+		}
 		const bool done = v.slap ? v.slapTime >= SLAP_TIME + SLAP_HOLD : !g_pointerDown.load() && v.slapTime >= SLAP_TIME;
 		if (!v.lifting && done) {
 			v.lifting = true;
@@ -488,9 +497,7 @@ void PointerDown(float x, float y, bool slap) {
 	g_pointerY = std::clamp(y, 0.0f, 1.0f);
 	g_pointerSlap = slap;
 	g_pointerDown = true;
-	if (slap) {
-		g_slapSoundUntil = NowUs() + SLAP_SOUND_US;
-	}
+
 	g_pointerClicks++;
 }
 
@@ -512,9 +519,9 @@ bool MixSlapSound(uint8_t *samples, int sizeBytes) {
 	if (left <= 0 || !IsSelected()) {
 		return false;
 	}
-	// A loud burst of noise, fading out over the slap's length.
+	// A loud burst of noise.
 	static uint32_t seed = 12345;
-	const float level = 26000.0f * (float)left / (float)SLAP_SOUND_US;
+	const float level = 24000.0f;
 	for (int i = 0; i + 1 < sizeBytes; i += 2) {
 		seed = seed * 1664525u + 1013904223u;
 		const int v = (int)(((int)(seed >> 16) - 32768) / 32768.0f * level);
