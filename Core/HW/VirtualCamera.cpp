@@ -22,6 +22,9 @@
 #include <mutex>
 #include <cstdlib>
 #include <string>
+#include <thread>
+#include <condition_variable>
+#include <chrono>
 
 #include "Core/HW/VirtualCamera.h"
 #include "Core/Config.h"
@@ -419,7 +422,9 @@ void Reset() {
 	g_view.valid = false;
 }
 
-bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vector<uint8_t> *jpeg) {
+namespace {
+
+bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<uint8_t> *jpeg) {
 	if (width <= 0 || height <= 0) {
 		return false;
 	}
@@ -505,7 +510,7 @@ bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vecto
 			const float n = ((Hash(px * 7919u + py * 104729u + frameSeed * 2654435761u) & 0xFF) / 255.0f - 0.5f) * 6.0f;
 			uint8_t *o = &rgb[(py * width + px) * 3];
 			for (int k = 0; k < 3; k++) {
-				o[k] = (uint8_t)std::clamp(acc[k] / 4.0f + n, 0.0f, 255.0f);
+				o[k] = (uint8_t)std::clamp(acc[k] / 2.0f + n, 0.0f, 255.0f);
 			}
 		}
 	}
@@ -523,6 +528,82 @@ bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vecto
 		return false;
 	}
 	jpeg->resize(size);
+	return true;
+}
+
+// Frames are drawn on a worker thread, at most CAMERA_FPS a second, and reads take the latest one,
+// so the game doesn't wait for the drawing however often it reads.
+constexpr int CAMERA_FPS = 30;
+
+struct Cache {
+	int width = 0, height = 0, maxSize = 0;
+	std::vector<uint8_t> jpeg;
+	// The latest request, for the worker.
+	uint64_t wantedUs = 0;
+	bool wanted = false;
+	bool workerRunning = false;
+};
+
+std::mutex g_cacheMutex;
+std::condition_variable g_cacheCond;
+Cache g_cache;
+
+void WorkerLoop() {
+	auto next = std::chrono::steady_clock::now();
+	for (;;) {
+		int w, h, maxSize;
+		uint64_t timeUs;
+		{
+			std::unique_lock<std::mutex> lock(g_cacheMutex);
+			g_cacheCond.wait(lock, [] { return g_cache.wanted; });
+			g_cache.wanted = false;
+			w = g_cache.width; h = g_cache.height; maxSize = g_cache.maxSize; timeUs = g_cache.wantedUs;
+		}
+		std::vector<uint8_t> jpeg;
+		if (RenderNow(w, h, maxSize, timeUs, &jpeg)) {
+			std::lock_guard<std::mutex> lock(g_cacheMutex);
+			if (g_cache.width == w && g_cache.height == h && g_cache.maxSize == maxSize) {
+				g_cache.jpeg = std::move(jpeg);
+			}
+		}
+		next += std::chrono::microseconds(1000000 / CAMERA_FPS);
+		const auto now = std::chrono::steady_clock::now();
+		if (next < now) {
+			next = now;
+		}
+		std::this_thread::sleep_until(next);
+	}
+}
+
+}  // namespace
+
+bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vector<uint8_t> *jpeg) {
+	if (width <= 0 || height <= 0) {
+		return false;
+	}
+	{
+		std::lock_guard<std::mutex> lock(g_cacheMutex);
+		if (g_cache.width == width && g_cache.height == height && g_cache.maxSize == maxSize && !g_cache.jpeg.empty()) {
+			*jpeg = g_cache.jpeg;
+			g_cache.wantedUs = timeUs;
+			g_cache.wanted = true;
+			g_cacheCond.notify_one();
+			return true;
+		}
+	}
+	// A new size: draw the first frame here, then let the worker keep it up to date.
+	if (!RenderNow(width, height, maxSize, timeUs, jpeg)) {
+		return false;
+	}
+	std::lock_guard<std::mutex> lock(g_cacheMutex);
+	g_cache.width = width;
+	g_cache.height = height;
+	g_cache.maxSize = maxSize;
+	g_cache.jpeg = *jpeg;
+	if (!g_cache.workerRunning) {
+		g_cache.workerRunning = true;
+		std::thread(WorkerLoop).detach();
+	}
 	return true;
 }
 
