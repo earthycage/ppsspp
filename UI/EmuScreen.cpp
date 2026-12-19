@@ -932,6 +932,7 @@ void EmuScreen::ProcessVKey(VirtKey virtKey, bool down) {
 	case VIRTKEY_VCAM_CLOSER:
 	case VIRTKEY_VCAM_FARTHER:
 	case VIRTKEY_VCAM_BLOW:
+	case VIRTKEY_VCAM_SHAKE:
 		VirtualCamera::SetKey((VirtualCamera::Key)(virtKey - VIRTKEY_VCAM_HAND), down);
 		break;
 
@@ -1303,9 +1304,15 @@ bool EmuScreen::key(const KeyInput &key) {
 		VirtualCamera::Zoom(key.keyCode == NKCODE_EXT_MOUSEWHEEL_UP ? -1 : 1);
 		return true;
 	}
-	// Holding the middle mouse button blows into the microphone, like the "blow" key.
-	if (VirtualCamera::IsSelected() && key.keyCode == NKCODE_EXT_MOUSEBUTTON_3 && (key.flags & (KeyInputFlags::DOWN | KeyInputFlags::UP))) {
-		VirtualCamera::SetKey(VirtualCamera::Key::BLOW, (key.flags & KeyInputFlags::DOWN) != 0);
+	// Holding the middle mouse button blows into the microphone, like the "blow" key, and the
+	// side buttons shake the PSP, like the "shake" key.
+	if (VirtualCamera::IsSelected() && (key.flags & (KeyInputFlags::DOWN | KeyInputFlags::UP))) {
+		const bool down = (key.flags & KeyInputFlags::DOWN) != 0;
+		if (key.keyCode == NKCODE_EXT_MOUSEBUTTON_3) {
+			VirtualCamera::SetKey(VirtualCamera::Key::BLOW, down);
+		} else if (key.keyCode == NKCODE_EXT_MOUSEBUTTON_4 || key.keyCode == NKCODE_EXT_MOUSEBUTTON_5) {
+			VirtualCamera::SetKey(VirtualCamera::Key::SHAKE, down);
+		}
 	}
 		// Don't type the chat hotkey into the chat it just opened.
 	if ((key.flags & KeyInputFlags::CHAR) && time_now_d() < ignoreCharsUntil_) {

@@ -48,7 +48,8 @@ static const DefMappingStruct defaultQwertyKeyboardKeyMap[] = {
 	{VIRTKEY_TOGGLE_DEBUGGER, NKCODE_F12},
 	{VIRTKEY_PAUSE_NO_MENU, NKCODE_F8},
 	// The virtual camera (for camera games like Invizimals): T/F/G/H look around, Y hand, U tilt,
-	// E/R twist, C/B closer/farther, N blow into the microphone.
+	// E/R twist, C/B closer/farther, N blow into the microphone,
+	// M shake.
 	{VIRTKEY_AXIS_RIGHT_Y_MAX, NKCODE_T},
 	{VIRTKEY_AXIS_RIGHT_Y_MIN, NKCODE_G},
 	{VIRTKEY_AXIS_RIGHT_X_MIN, NKCODE_F},
@@ -60,6 +61,7 @@ static const DefMappingStruct defaultQwertyKeyboardKeyMap[] = {
 	{VIRTKEY_VCAM_CLOSER, NKCODE_C},
 	{VIRTKEY_VCAM_FARTHER, NKCODE_B},
 	{VIRTKEY_VCAM_BLOW, NKCODE_N},
+	{VIRTKEY_VCAM_SHAKE, NKCODE_M},
 };
 
 static const DefMappingStruct defaultAzertyKeyboardKeyMap[] = {

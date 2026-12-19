@@ -56,7 +56,8 @@ constexpr float H_FOV = 58.0f * DEG;  // about the PSP camera's
 constexpr float LOOK_YAW_SPEED = 100.0f * DEG;   // per second, full stick
 constexpr float LOOK_PITCH_SPEED = 70.0f * DEG;
 constexpr float MAX_LOOK_UP = 80.0f * DEG;       // from the card to a bit above the horizon
-constexpr float TILT_RANGE = 35.0f * DEG;        // how far the tilt control leans the PSP
+constexpr float TILT_RANGE = 45.0f * DEG;        // how far the tilt control leans the PSP
+constexpr float TILT_SPEED = 500.0f * DEG;       // per second: quick enough to dodge shots
 constexpr float TWIST_MAX = 50.0f * DEG;
 constexpr float TWIST_SPEED = 120.0f * DEG;
 constexpr float DIST_MIN = 0.45f, DIST_MAX = 3.0f, DIST_SPEED = 1.2f;  // multiples of the default
@@ -95,6 +96,7 @@ struct View {
 	bool lifting = false;
 	bool slap = false;  // lifts by itself, rather than when the button is released
 	uint32_t clicks = 0;
+	float shakeTime = 0.0f;  // while the shake key is held
 	float ptrX = 0.5f, ptrY = 0.5f;
 };
 
@@ -425,11 +427,11 @@ void UpdateView(uint64_t timeUs) {
 		v.handZ = std::clamp(v.handZ - sy * HAND_SPEED * dt, -HAND_REACH, HAND_REACH);
 	} else if (key(Key::TILT)) {
 		// The stick leans the PSP around the card, as far as it's pushed.
-		v.tiltYaw = Approach(v.tiltYaw, sx * TILT_RANGE, 120.0f * DEG * dt);
-		v.tiltPitch = Approach(v.tiltPitch, -sy * TILT_RANGE, 120.0f * DEG * dt);
+		v.tiltYaw = Approach(v.tiltYaw, sx * TILT_RANGE, TILT_SPEED * dt);
+		v.tiltPitch = Approach(v.tiltPitch, -sy * TILT_RANGE, TILT_SPEED * dt);
 	} else {
-		v.tiltYaw = Approach(v.tiltYaw, 0.0f, 120.0f * DEG * dt);
-		v.tiltPitch = Approach(v.tiltPitch, 0.0f, 120.0f * DEG * dt);
+		v.tiltYaw = Approach(v.tiltYaw, 0.0f, TILT_SPEED * dt);
+		v.tiltPitch = Approach(v.tiltPitch, 0.0f, TILT_SPEED * dt);
 		v.lookYaw += sx * LOOK_YAW_SPEED * dt;
 		v.lookPitch = std::clamp(v.lookPitch + sy * LOOK_PITCH_SPEED * dt, 0.0f, MAX_LOOK_UP);
 		// Looking all the way back down brings the card back to the middle of the picture.
@@ -469,6 +471,8 @@ void UpdateView(uint64_t timeUs) {
 			}
 		}
 	}
+
+	v.shakeTime = key(Key::SHAKE) ? v.shakeTime + dt : 0.0f;
 
 	const float twistTarget = (key(Key::TWIST_LEFT) ? -TWIST_MAX : 0.0f) + (key(Key::TWIST_RIGHT) ? TWIST_MAX : 0.0f);
 	v.twist = Approach(v.twist, twistTarget, TWIST_SPEED * dt);
@@ -565,6 +569,13 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 	f.px = baseDist * std::cos(elev) * std::sin(azim);
 	f.py = baseDist * std::sin(elev);
 	f.pz = baseDist * std::cos(elev) * std::cos(azim);
+	if (v.shakeTime > 0.0f) {
+		// Side to side, 3 cm at 6 Hz, still facing the card. TCaptureBlock adds wall time for each
+		// sudden change in the PSP's speed.
+		const float s = 0.03f * std::sin(v.shakeTime * 2.0f * PI * 6.0f);
+		f.px += s * std::cos(azim);
+		f.pz -= s * std::sin(azim);
+	}
 
 	// Which way it points: at the card, then turned by the look controls.
 	const float yaw = std::atan2(-f.px, f.pz) + v.lookYaw;

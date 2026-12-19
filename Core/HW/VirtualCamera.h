@@ -38,6 +38,8 @@
 //  - "Virtual camera: closer/farther" (hold): moves the PSP towards or away from the card.
 //  - "Virtual camera: blow into the microphone" (hold): steady noise in the microphone, for the
 //    blowing captures, without a real microphone.
+//  - "Virtual camera: shake" (hold): shakes the PSP from side to side, which charges the wall in
+//    Invizimals' blocking captures.
 // Made for Invizimals, but any camera game gets a picture.
 namespace VirtualCamera {
 
@@ -52,6 +54,7 @@ enum class Key {
 	CLOSER,
 	FARTHER,
 	BLOW,
+	SHAKE,
 	COUNT,
 };
 
