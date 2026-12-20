@@ -66,7 +66,8 @@ constexpr int NUM_NOTES = 6;
 constexpr double PITCH_SCALE = 11025.0 / (0.5 * 11050.0);
 constexpr double NOTE_HZ[NUM_NOTES] = { 493.885 * PITCH_SCALE, 523.25 * PITCH_SCALE, 554.365 * PITCH_SCALE,
 	659.255 * PITCH_SCALE, 698.455 * PITCH_SCALE, 783.99 * PITCH_SCALE };
-constexpr float HOLD_TO_TICKLE = 0.2f;           // a left press held this long tickles, not slaps
+constexpr float HOLD_TO_TICKLE = 0.2f;
+constexpr float AIM_IN = 0.15f, AIM_HOLD = 1.2f, AIM_OUT = 0.3f;   // a right click's aim, seconds           // a left press held this long tickles, not slaps
 constexpr float TWIST_MAX = 50.0f * DEG;
 constexpr float TWIST_SPEED = 120.0f * DEG;
 constexpr float DIST_MIN = 0.45f, DIST_MAX = 3.0f, DIST_SPEED = 1.2f;  // multiples of the default
@@ -130,6 +131,13 @@ std::atomic<float> g_pointerX{ 0.5f }, g_pointerY{ 0.5f };
 // The right button's drag, in millionths of the screen, waiting for the next frame.
 std::atomic<int> g_lookDX{ 0 }, g_lookDY{ 0 };
 std::atomic<bool> g_looking{ false };
+// A quick right click (no drag) turns the camera to the spot under the pointer for a moment, as a
+// player aims the PSP at something: Invizimals picks up a spark when the camera points at it
+// (TCapturePickSparks: the spark within a cone around the view direction).
+std::atomic<bool> g_aimRequest{ false };
+std::atomic<float> g_aimX{ 0.5f }, g_aimY{ 0.5f };
+float g_lookDownX = 0.0f, g_lookDownY = 0.0f, g_lookTravel = 0.0f;
+int64_t g_lookDownUs = 0;
 float g_lookLastX = 0.0f, g_lookLastY = 0.0f;  // only touched by the input thread
 std::atomic<int> g_zoomSteps{ 0 };
 // The note held on the number keys (1..6, lowest to highest), or 0: a flute-like tone in the
@@ -448,6 +456,8 @@ bool ScriptedView(uint64_t timeUs, View *v) {
 			else if (k == "hand_z") v->handZ = val;
 			else if (k == "note") SetNote((int)val, true);
 			else if (k == "whistle") Whistle(val != 0.0f);
+			else if (k == "aim_x") { g_aimX = val; }
+			else if (k == "aim_y") { g_aimY = val; g_aimRequest = true; }
 			else if (k == "ptr_x") g_pointerX = val;
 			else if (k == "ptr_y") g_pointerY = val;
 			else if (k == "ptr_down") {
@@ -634,6 +644,10 @@ void PointerUp() {
 void LookDown(float x, float y) {
 	g_lookLastX = x;
 	g_lookLastY = y;
+	g_lookDownX = x;
+	g_lookDownY = y;
+	g_lookTravel = 0.0f;
+	g_lookDownUs = NowUs();
 	g_looking = true;
 }
 
@@ -643,12 +657,19 @@ void LookMove(float x, float y) {
 	}
 	g_lookDX += (int)((x - g_lookLastX) * 1e6f);
 	g_lookDY += (int)((y - g_lookLastY) * 1e6f);
+	g_lookTravel += std::fabs(x - g_lookLastX) + std::fabs(y - g_lookLastY);
 	g_lookLastX = x;
 	g_lookLastY = y;
 }
 
 void LookUp() {
 	g_looking = false;
+	// A click rather than a drag: aim at that spot.
+	if (g_lookTravel < 0.015f && NowUs() - g_lookDownUs < 350000) {
+		g_aimX = g_lookDownX;
+		g_aimY = g_lookDownY;
+		g_aimRequest = true;
+	}
 }
 
 void Zoom(int steps) {
@@ -757,8 +778,26 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 	}
 
 	// Which way it points: at the card, then turned by the look controls.
-	const float yaw = std::atan2(-f.px, f.pz) + v.lookYaw;
-	const float pitch = std::min(-elev + v.lookPitch, 25.0f * DEG);
+	float yaw = std::atan2(-f.px, f.pz) + v.lookYaw;
+	float pitch = std::min(-elev + v.lookPitch, 25.0f * DEG);
+	// Aiming at a clicked spot on the table: turns to it in 0.15 s, holds 1.2 s, turns back in 0.3 s.
+	static bool aiming = false;
+	static float aimPX = 0.0f, aimPY = 0.0f, aimPZ = 0.0f;
+	static uint64_t aimStartUs = 0;
+	if (aiming) {
+		const float at = (float)((double)(timeUs - aimStartUs) / 1e6);
+		float k = 0.0f;
+		if (at < AIM_IN) k = at / AIM_IN;
+		else if (at < AIM_IN + AIM_HOLD) k = 1.0f;
+		else if (at < AIM_IN + AIM_HOLD + AIM_OUT) k = 1.0f - (at - AIM_IN - AIM_HOLD) / AIM_OUT;
+		else aiming = false;
+		k = k * k * (3.0f - 2.0f * k);
+		const float dx = aimPX - f.px, dy = aimPY - f.py, dz = aimPZ - f.pz;
+		const float aimYaw = std::atan2(dx, -dz);
+		const float aimPitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+		yaw += std::remainder(aimYaw - yaw, 2.0f * PI) * k;
+		pitch += (aimPitch - pitch) * k;
+	}
 	const float cp = std::cos(pitch), sp = std::sin(pitch), cy = std::cos(yaw), sy = std::sin(yaw);
 	const float fx = sy * cp, fy = sp, fz = -cy * cp;
 	// Right and up, level, then rolled by the twist.
@@ -771,6 +810,19 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 
 	const float tanH = std::tan(H_FOV * 0.5f);
 	const float tanV = tanH * height / width;
+
+	// A new aim click: the spot on the table (or the room beyond it) under the pointer.
+	if (g_aimRequest.exchange(false)) {
+		const float ox = (g_aimX.load() * 2.0f - 1.0f) * tanH;
+		const float oy = (1.0f - g_aimY.load() * 2.0f) * tanV;
+		const float dx = fx + rx * ox + ux * oy, dy = fy + ry * ox + uy * oy, dz = fz + rz * ox + uz * oy;
+		const float t = dy < -0.01f ? -f.py / dy : 1.0f;
+		aimPX = f.px + dx * t;
+		aimPY = f.py + dy * t;
+		aimPZ = f.pz + dz * t;
+		aimStartUs = timeUs;
+		aiming = true;
+	}
 
 	// The hand taps up and down and wiggles a little, as a hand tickling the creature would. It
 	// first comes down from above, like a slap.
