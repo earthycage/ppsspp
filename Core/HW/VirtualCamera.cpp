@@ -30,6 +30,7 @@
 #include "Core/Config.h"
 #include "Core/HLE/sceCtrl.h"
 #include "Core/HLE/sceUsbCam.h"
+#include "Core/MemMap.h"
 #include "ext/jpge/jpge.h"
 
 namespace VirtualCamera {
@@ -135,6 +136,14 @@ std::atomic<bool> g_looking{ false };
 // player aims the PSP at something: Invizimals picks up a spark when the camera points at it
 // (TCapturePickSparks: the spark within a cone around the view direction).
 std::atomic<bool> g_aimRequest{ false };
+// When the pointer last moved over the game screen (steady clock, microseconds).
+std::atomic<int64_t> g_pointerMovedUs{ 0 };
+std::atomic<bool> g_pointerInside{ false };
+// The Invizimals mod's mailbox for the pointer (its EBOOT patch puts it at 0x81700 in the module,
+// loaded at 0x08804000, with a magic word): sparks under a moving pointer are picked up.
+constexpr uint32_t POINTER_MAILBOX = 0x08804000 + 0x81700;
+constexpr uint32_t POINTER_MAILBOX_MAGIC = 0x4b525053;  // 'SPRK'
+constexpr int64_t POINTER_ACTIVE_US = 1500000;
 std::atomic<float> g_aimX{ 0.5f }, g_aimY{ 0.5f };
 float g_lookDownX = 0.0f, g_lookDownY = 0.0f, g_lookTravel = 0.0f;
 int64_t g_lookDownUs = 0;
@@ -458,7 +467,7 @@ bool ScriptedView(uint64_t timeUs, View *v) {
 			else if (k == "whistle") Whistle(val != 0.0f);
 			else if (k == "aim_x") { g_aimX = val; }
 			else if (k == "aim_y") { g_aimY = val; g_aimRequest = true; }
-			else if (k == "ptr_x") g_pointerX = val;
+			else if (k == "ptr_x") { if (std::fabs(val - g_pointerX.load()) > 0.002f) g_pointerMovedUs = NowUs(); g_pointerX = val; g_pointerInside = true; }
 			else if (k == "ptr_y") g_pointerY = val;
 			else if (k == "ptr_down") {
 				const bool down = val != 0.0f;
@@ -633,6 +642,11 @@ void PointerDown(float x, float y) {
 }
 
 void PointerMove(float x, float y) {
+	const bool inside = x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f;
+	if (inside && (std::fabs(x - g_pointerX.load()) + std::fabs(y - g_pointerY.load()) > 0.002f)) {
+		g_pointerMovedUs = NowUs();
+	}
+	g_pointerInside = inside;
 	g_pointerX = std::clamp(x, 0.0f, 1.0f);
 	g_pointerY = std::clamp(y, 0.0f, 1.0f);
 }
@@ -974,10 +988,22 @@ void WorkerLoop() {
 
 }  // namespace
 
+// Tells the Invizimals mod where the pointer is, if its EBOOT has the mailbox (480x272 pixels).
+static void WritePointerMailbox() {
+	if (!Memory::IsValidRange(POINTER_MAILBOX, 16) || Memory::ReadUnchecked_U32(POINTER_MAILBOX) != POINTER_MAILBOX_MAGIC) {
+		return;
+	}
+	const bool active = g_pointerInside.load() && NowUs() - g_pointerMovedUs.load() < POINTER_ACTIVE_US;
+	Memory::WriteUnchecked_Float(g_pointerX.load() * 480.0f, POINTER_MAILBOX + 4);
+	Memory::WriteUnchecked_Float(g_pointerY.load() * 272.0f, POINTER_MAILBOX + 8);
+	Memory::WriteUnchecked_U32(active ? 1 : 0, POINTER_MAILBOX + 12);
+}
+
 bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vector<uint8_t> *jpeg) {
 	if (width <= 0 || height <= 0) {
 		return false;
 	}
+	WritePointerMailbox();
 	{
 		std::lock_guard<std::mutex> lock(g_cacheMutex);
 		if (g_cache.width == width && g_cache.height == height && g_cache.maxSize == maxSize && !g_cache.jpeg.empty()) {

@@ -31,6 +31,7 @@
 //  - Mouse, over the game screen:
 //    - Right button, clicked (not dragged): turns the camera to the spot under the pointer for a
 //      moment, as if aiming the PSP at it: Invizimals' sparks are picked up this way.
+//    - Moving it over Invizimals' sparks picks them up, with the mod's EBOOT (its pointer mailbox).
 //    - Right button, dragged: aims the camera, to look around the room. Looking back down to the
 //      card brings it back to the middle of the picture.
 //    - Left click: slaps a hand down on that spot and lifts it again, with the bang a slap on the
