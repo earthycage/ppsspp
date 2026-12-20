@@ -1304,12 +1304,12 @@ bool EmuScreen::key(const KeyInput &key) {
 		VirtualCamera::Zoom(key.keyCode == NKCODE_EXT_MOUSEWHEEL_UP ? -1 : 1);
 		return true;
 	}
-	// Holding the middle mouse button blows into the microphone, like the "blow" key, and the
-	// side buttons shake the PSP, like the "shake" key.
+	// Holding the middle mouse button whistles the note at the pointer's height (for the singing
+	// captures; the "blow" key blows), and the side buttons shake the PSP, like the "shake" key.
 	if (VirtualCamera::IsSelected() && (key.flags & (KeyInputFlags::DOWN | KeyInputFlags::UP))) {
 		const bool down = (key.flags & KeyInputFlags::DOWN) != 0;
 		if (key.keyCode == NKCODE_EXT_MOUSEBUTTON_3) {
-			VirtualCamera::SetKey(VirtualCamera::Key::BLOW, down);
+			VirtualCamera::Whistle(down);
 		} else if (key.keyCode == NKCODE_EXT_MOUSEBUTTON_4 || key.keyCode == NKCODE_EXT_MOUSEBUTTON_5) {
 			VirtualCamera::SetKey(VirtualCamera::Key::SHAKE, down);
 		}

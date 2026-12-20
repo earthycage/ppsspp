@@ -39,10 +39,11 @@
 //  - "Virtual camera: tilt" (hold): kept for old mappings; the stick flies the PSP either way.
 //  - "Virtual camera: twist left/right" (hold): rotates the PSP, springing back on release.
 //  - "Virtual camera: closer/farther" (hold): moves the PSP towards or away from the card.
-//  - "Virtual camera: blow into the microphone" (hold): steady noise in the microphone, for the
+//  - "Virtual camera: blow into the microphone" (hold, N): steady noise in the microphone, for the
 //    blowing captures, without a real microphone.
 //  - Number keys 1-6 (hold): a whistled note in the microphone, lowest to highest (B, C, C#, E, F,
 //    G), for Invizimals' singing captures.
+//    - Middle button, held: whistles the note whose bar is at the pointer's height, in those captures.
 //  - "Virtual camera: shake" (hold): shakes the PSP from side to side, which charges the wall in
 //    Invizimals' blocking captures.
 // Made for Invizimals, but any camera game gets a picture.
@@ -93,6 +94,10 @@ bool MixSlapSound(uint8_t *samples, int sizeBytes);
 // From the number keys 1..6: holds a note (lowest to highest) in the microphone while down, for
 // Invizimals' singing captures.
 void SetNote(int note, bool down);
+
+// From the middle mouse button: whistles, while down, the note whose bar in Invizimals' singing
+// captures is nearest the pointer's height.
+void Whistle(bool down);
 
 // The rate the game reads the microphone at, so the notes come out at the right pitch.
 void SetMicRate(int hz);

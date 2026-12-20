@@ -136,6 +136,8 @@ std::atomic<int> g_zoomSteps{ 0 };
 // microphone, for Invizimals' karaoke captures.
 std::atomic<int> g_note{ 0 };
 std::atomic<int> g_micRate{ 11025 };
+// The middle mouse button whistles the note at the pointer's height (see NoteAtPointer).
+std::atomic<bool> g_whistle{ false };
 // Until when (steady clock, microseconds) the slap's bang is in the microphone.
 std::atomic<int64_t> g_slapSoundUntil{ 0 };
 
@@ -445,6 +447,7 @@ bool ScriptedView(uint64_t timeUs, View *v) {
 			else if (k == "hand_x") v->handX = val;
 			else if (k == "hand_z") v->handZ = val;
 			else if (k == "note") SetNote((int)val, true);
+			else if (k == "whistle") Whistle(val != 0.0f);
 			else if (k == "ptr_x") g_pointerX = val;
 			else if (k == "ptr_y") g_pointerY = val;
 			else if (k == "ptr_down") {
@@ -595,6 +598,10 @@ void SetNote(int note, bool down) {
 	}
 }
 
+void Whistle(bool down) {
+	g_whistle = down;
+}
+
 void SetMicRate(int hz) {
 	if (hz > 0) {
 		g_micRate = hz;
@@ -648,13 +655,30 @@ void Zoom(int steps) {
 	g_zoomSteps += steps;
 }
 
+// The karaoke capture draws each note as a bar at y = 232 - (Hz - 300) / 600 * 192 on the 480x272
+// screen (TCaptureKaraoke, min/max_freq_to_display 300/900). Whistling with the mouse plays the note
+// whose bar is nearest the pointer's height, so pointing at a bar plays it.
+int NoteAtPointer() {
+	const float y = g_pointerY.load() * 272.0f;
+	int best = 1;
+	float bestD = 1e9f;
+	for (int i = 0; i < NUM_NOTES; i++) {
+		const float barY = 232.0f - (float)(NOTE_HZ[i] / PITCH_SCALE - 300.0) / 600.0f * 192.0f;
+		if (std::fabs(y - barY) < bestD) {
+			bestD = std::fabs(y - barY);
+			best = i + 1;
+		}
+	}
+	return best;
+}
+
 bool MixSlapSound(uint8_t *samples, int sizeBytes) {
 	if (!IsSelected()) {
 		return false;
 	}
 	const bool slap = g_slapSoundUntil.load() > NowUs();
 	const bool blow = g_keys[(int)Key::BLOW].load();
-	const int note = g_note.load();
+	const int note = g_whistle.load() ? NoteAtPointer() : g_note.load();
 	if (!slap && !blow && note > 0 && note <= NUM_NOTES) {
 		// A steady tone at the note's pitch, with a little of its octave, like a whistle or flute.
 		// The karaoke capture finds the loudest frequency and accepts it within 100 Hz of the note.
@@ -771,10 +795,13 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 		}
 		// A slap's palm goes where the pointer is, on the hand's own height. Rubbing puts a fingertip
 		// there instead, wiggling so the spot under it keeps changing.
-		float wiggle = 0.0f;
+		// It rubs in a small circle, about 2.5 cm across, so the spot under the pointer is covered
+		// even when the pointer is a little off the sparkle.
+		float wiggle = 0.0f, wiggleZ = 0.0f;
 		if (!v.slap) {
 			hy = std::min(hy, HAND_LOW + 0.012f * (0.5f + 0.5f * std::sin(v.slapTime * 2.0f * PI * 3.0f)));
-			wiggle = 0.012f * std::sin(v.slapTime * 2.0f * PI * 5.0f);
+			wiggle = 0.013f * std::sin(v.slapTime * 2.0f * PI * 5.0f);
+			wiggleZ = 0.011f * std::cos(v.slapTime * 2.0f * PI * 5.0f);
 		}
 		const float ox = (v.ptrX * 2.0f - 1.0f) * tanH;
 		const float oy = (1.0f - v.ptrY * 2.0f) * tanV;
@@ -791,7 +818,7 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 				f.radial = true;
 			}
 			f.hx = std::clamp(f.px + dx * t + wiggle, -MOUSE_REACH, MOUSE_REACH);
-			f.hz = std::clamp(f.pz + dz * t, -MOUSE_REACH, MOUSE_REACH);
+			f.hz = std::clamp(f.pz + dz * t + wiggleZ, -MOUSE_REACH, MOUSE_REACH);
 			f.hy = hy;
 		}
 	}
