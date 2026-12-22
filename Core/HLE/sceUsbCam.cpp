@@ -935,7 +935,6 @@ std::vector<std::string> Camera::getDeviceList() {
 #endif
 	// Always offered, so camera games can be played without a camera.
 	list.push_back(VirtualCamera::DEVICE_NAME);
-	list.push_back(VirtualCamera::DEVICE_NAME_OLD_ROOM);
 	return list;
 }
 

@@ -21,10 +21,8 @@
 #include <vector>
 
 // A built-in stand-in for the PSP camera, for players who have no camera (or no AR card).
-// It renders a small 3D room, a living room with a coffee table and an AR "trap card" on it, as seen
-// from a PSP held over the table. Each of Invizimals' tuning colours is on something in the room, and
-// six of its secret symbols are hidden around it. The old room (a table and coloured panels on the
-// walls) is the second device in the list.
+// It renders a small 3D room: a table with an AR "trap card" in the middle, and coloured
+// panels on the walls around it, as seen from a PSP held over the table.
 //
 // Controls (all mappable in Control mapping):
 //  - Right analog stick: flies the PSP around the card, all the way round and higher or lower,
@@ -59,10 +57,8 @@
 // Made for Invizimals, but any camera game gets a picture.
 namespace VirtualCamera {
 
-// The names the camera device list shows for it: the living room, and the old room with coloured
-// panels on the walls (kept so a player can go back to it).
+// The name the camera device list shows for it.
 extern const char *const DEVICE_NAME;
-extern const char *const DEVICE_NAME_OLD_ROOM;
 
 enum class Key {
 	HAND,
