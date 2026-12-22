@@ -368,7 +368,7 @@ void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
 		// (TCaptureLightning, FUN_000cff34: the image processor's dark-pixel count), as a real
 		// hand's moving shadow over the trap does.
 		if (f.shadow && f.hand && f.hy > 0.0f) {
-			const float sx = x - f.hy * 0.25f, sz = z - f.hy * 0.45f;
+			const float sx = x - f.hy * 0.3f, sz = z + f.hy * 0.8f;   // it falls away from the player
 			if (f.barrier ? OnBarrierHand(f, sx, sz) : OnHand(f, sx, sz)) {
 				r *= 0.35f; g *= 0.35f; b *= 0.35f;
 			}
