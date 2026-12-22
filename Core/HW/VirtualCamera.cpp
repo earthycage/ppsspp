@@ -68,7 +68,8 @@ constexpr double PITCH_SCALE = 11025.0 / (0.5 * 11050.0);
 constexpr double NOTE_HZ[NUM_NOTES] = { 493.885 * PITCH_SCALE, 523.25 * PITCH_SCALE, 554.365 * PITCH_SCALE,
 	659.255 * PITCH_SCALE, 698.455 * PITCH_SCALE, 783.99 * PITCH_SCALE };
 constexpr float HOLD_TO_TICKLE = 0.2f;
-constexpr float AIM_IN = 0.15f, AIM_HOLD = 1.2f, AIM_OUT = 0.3f;   // a right click's aim, seconds           // a left press held this long tickles, not slaps
+constexpr float AIM_IN = 0.15f, AIM_HOLD = 1.2f, AIM_OUT = 0.3f;   // a right click's aim, seconds
+constexpr int64_t TAP_US = 70000;   // the tap key's knock           // a left press held this long tickles, not slaps
 constexpr float TWIST_MAX = 50.0f * DEG;
 constexpr float TWIST_SPEED = 120.0f * DEG;
 constexpr float DIST_MIN = 0.45f, DIST_MAX = 3.0f, DIST_SPEED = 1.2f;  // multiples of the default
@@ -136,6 +137,8 @@ std::atomic<bool> g_looking{ false };
 // player aims the PSP at something: Invizimals picks up a spark when the camera points at it
 // (TCapturePickSparks: the spark within a cone around the view direction).
 std::atomic<bool> g_aimRequest{ false };
+std::atomic<int> g_raiseDir{ 0 };   // +1 Page Up held, -1 Page Down held
+constexpr float RAISE_SPEED = 0.06f;  // metres a second
 // When the pointer last moved over the game screen (steady clock, microseconds).
 std::atomic<int64_t> g_pointerMovedUs{ 0 };
 std::atomic<bool> g_pointerInside{ false };
@@ -144,6 +147,11 @@ std::atomic<bool> g_pointerInside{ false };
 constexpr uint32_t POINTER_MAILBOX = 0x08804000 + 0x81700;
 constexpr uint32_t POINTER_MAILBOX_MAGIC = 0x4b525053;  // 'SPRK'
 constexpr int64_t POINTER_ACTIVE_US = 1500000;
+// Its click mailbox: the mod counts up a heartbeat while it takes clicks as presses of the cross
+// button (Fire Assault's markers); left clicks then go to it as clicks instead of slapping.
+constexpr uint32_t CLICKS_SENT = POINTER_MAILBOX + 0x20, GAME_HEARTBEAT = POINTER_MAILBOX + 0x28;
+std::atomic<int64_t> g_gameWantsClicksUs{ -10000000 };
+std::atomic<uint32_t> g_gameClicks{ 0 };
 std::atomic<float> g_aimX{ 0.5f }, g_aimY{ 0.5f };
 float g_lookDownX = 0.0f, g_lookDownY = 0.0f, g_lookTravel = 0.0f;
 int64_t g_lookDownUs = 0;
@@ -203,6 +211,7 @@ struct Frame {
 	bool openHand;         // the mouse's slapping hand: flat and open, (hx, hz) is the palm's middle
 	bool barrier;          // the blocking hand, flat along the ring around the card, (hx, hz) its middle
 	bool radial;           // the pointing hand reaches in from outside the card, towards its middle
+	bool shadow;           // the hand casts a shadow on the table and card (the stick's hand)
 	float handShade;       // brightness of the hand
 	float hx, hy, hz;      // fingertip position
 };
@@ -354,6 +363,16 @@ void Shade(const Frame &f, float dx, float dy, float dz, uint8_t *rgb) {
 			const float k = tone * grain * seam * rim;
 			r = 150 * k; g = 108 * k; b = 70 * k;
 		}
+		// The hand's shadow, from a light above and a little behind the player. Invizimals'
+		// lightning attack builds its storm from how much the dark area of the picture changes
+		// (TCaptureLightning, FUN_000cff34: the image processor's dark-pixel count), as a real
+		// hand's moving shadow over the trap does.
+		if (f.shadow && f.hand && f.hy > 0.0f) {
+			const float sx = x - f.hy * 0.25f, sz = z - f.hy * 0.45f;
+			if (f.barrier ? OnBarrierHand(f, sx, sz) : OnHand(f, sx, sz)) {
+				r *= 0.35f; g *= 0.35f; b *= 0.35f;
+			}
+		}
 	} else if (tSide < tWall && tSide < tFloor) {
 		r = 88; g = 60; b = 38;  // the top's edge, in shade
 	} else if (tFloor < tWall && tFloor < tTop) {
@@ -465,7 +484,10 @@ bool ScriptedView(uint64_t timeUs, View *v) {
 			else if (k == "hand_z") v->handZ = val;
 			else if (k == "note") SetNote((int)val, true);
 			else if (k == "whistle") Whistle(val != 0.0f);
+			else if (k == "raise") Raise((int)val);
+			else if (k == "tap") { static bool was = false; if (val != 0.0f && !was) Tap(); was = val != 0.0f; }
 			else if (k == "aim_x") { g_aimX = val; }
+			else if (k == "click") { if (val != 0.0f) PointerDown(g_pointerX.load(), g_pointerY.load()); else PointerUp(); }
 			else if (k == "aim_y") { g_aimY = val; g_aimRequest = true; }
 			else if (k == "ptr_x") { if (std::fabs(val - g_pointerX.load()) > 0.002f) g_pointerMovedUs = NowUs(); g_pointerX = val; g_pointerInside = true; }
 			else if (k == "ptr_y") g_pointerY = val;
@@ -621,6 +643,15 @@ void Whistle(bool down) {
 	g_whistle = down;
 }
 
+void Raise(int dir) {
+	g_raiseDir = dir;
+}
+
+void Tap() {
+	// A short knock in the microphone, at once (no hand to come down first).
+	g_slapSoundUntil = NowUs() + TAP_US;
+}
+
 void SetMicRate(int hz) {
 	if (hz > 0) {
 		g_micRate = hz;
@@ -636,6 +667,12 @@ void SetKey(Key key, bool down) {
 void PointerDown(float x, float y) {
 	g_pointerX = std::clamp(x, 0.0f, 1.0f);
 	g_pointerY = std::clamp(y, 0.0f, 1.0f);
+	g_pointerMovedUs = NowUs();
+	if (NowUs() - g_gameWantsClicksUs.load() < 500000) {
+		// The game takes clicks as the cross button right now: no slap.
+		g_gameClicks++;
+		return;
+	}
 	g_pointerDown = true;
 
 	g_pointerClicks++;
@@ -778,11 +815,24 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 	const float pullK = barrierPull * barrierPull * (3.0f - 2.0f * barrierPull);
 	const float baseDist = std::sqrt(BASE_HEIGHT * BASE_HEIGHT + BASE_BACK * BASE_BACK) *
 		(v.dist + std::max(0.0f, BARRIER_DIST - v.dist) * pullK);
-	const float elev = std::clamp(std::atan2(BASE_HEIGHT, BASE_BACK) + v.tiltPitch, 12.0f * DEG, 88.0f * DEG);
+	float elev = std::clamp(std::atan2(BASE_HEIGHT, BASE_BACK) + v.tiltPitch, 12.0f * DEG, 88.0f * DEG);
 	const float azim = v.tiltYaw;
 	f.px = baseDist * std::cos(elev) * std::sin(azim);
 	f.py = baseDist * std::sin(elev);
 	f.pz = baseDist * std::cos(elev) * std::cos(azim);
+	// Page Up / Page Down raise and lower the PSP straight up and down, still facing the card
+	// (Invizimals' bird capture wants the camera within about 2 cm of the bird's height).
+	static float raise = 0.0f;
+	static uint64_t lastRaiseUs = 0;
+	{
+		const float rdt = lastRaiseUs ? std::min(0.1f, (timeUs - lastRaiseUs) / 1e6f) : 0.0f;
+		lastRaiseUs = timeUs;
+		raise = std::clamp(raise + g_raiseDir.load() * RAISE_SPEED * rdt, -f.py + 0.04f, 0.30f);
+	}
+	if (raise != 0.0f) {
+		f.py += raise;
+		elev = std::atan2(f.py, std::sqrt(f.px * f.px + f.pz * f.pz));
+	}
 	if (v.shakeTime > 0.0f) {
 		// Side to side, 3 cm at 6 Hz, still facing the card. TCaptureBlock adds wall time for each
 		// sudden change in the PSP's speed.
@@ -841,6 +891,7 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 	// The hand taps up and down and wiggles a little, as a hand tickling the creature would. It
 	// first comes down from above, like a slap.
 	f.hand = v.hand;
+	f.shadow = v.hand;
 	f.handShade = 1.0f;
 	f.hx = v.handX + 0.018f * std::sin(v.handTime * 2.0f * PI * 4.0f);
 	f.hz = v.handZ;
@@ -850,6 +901,7 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 		f.hy += (HAND_HIGH - f.hy) * k * k;
 	}
 	if (v.mouseHand) {
+		f.shadow = false;  // only the stick's hand casts one (the tickle must not touch the creature)
 		// Speeding up as it falls, then lifting away.
 		float hy;
 		if (v.lifting) {
@@ -882,6 +934,7 @@ bool RenderNow(int width, int height, int maxSize, uint64_t timeUs, std::vector<
 				// alternates, so it does even at the ends of its wiggle.
 				f.handShade = ((int)(v.slapTime * 30.0f) & 1) ? 0.8f : 1.0f;
 				f.radial = true;
+				f.shadow = false;
 			}
 			f.hx = std::clamp(f.px + dx * t + wiggle, -MOUSE_REACH, MOUSE_REACH);
 			f.hz = std::clamp(f.pz + dz * t + wiggleZ, -MOUSE_REACH, MOUSE_REACH);
@@ -990,13 +1043,20 @@ void WorkerLoop() {
 
 // Tells the Invizimals mod where the pointer is, if its EBOOT has the mailbox (480x272 pixels).
 static void WritePointerMailbox() {
-	if (!Memory::IsValidRange(POINTER_MAILBOX, 16) || Memory::ReadUnchecked_U32(POINTER_MAILBOX) != POINTER_MAILBOX_MAGIC) {
+	if (!Memory::IsValidRange(POINTER_MAILBOX, 0x30) || Memory::ReadUnchecked_U32(POINTER_MAILBOX) != POINTER_MAILBOX_MAGIC) {
 		return;
 	}
 	const bool active = g_pointerInside.load() && NowUs() - g_pointerMovedUs.load() < POINTER_ACTIVE_US;
 	Memory::WriteUnchecked_Float(g_pointerX.load() * 480.0f, POINTER_MAILBOX + 4);
 	Memory::WriteUnchecked_Float(g_pointerY.load() * 272.0f, POINTER_MAILBOX + 8);
 	Memory::WriteUnchecked_U32(active ? 1 : 0, POINTER_MAILBOX + 12);
+	Memory::WriteUnchecked_U32(g_gameClicks.load(), CLICKS_SENT);
+	static uint32_t lastBeat = 0;
+	const uint32_t beat = Memory::ReadUnchecked_U32(GAME_HEARTBEAT);
+	if (beat != lastBeat) {
+		lastBeat = beat;
+		g_gameWantsClicksUs = NowUs();
+	}
 }
 
 bool RenderFrame(int width, int height, int maxSize, uint64_t timeUs, std::vector<uint8_t> *jpeg) {

@@ -32,6 +32,8 @@
 //    - Right button, clicked (not dragged): turns the camera to the spot under the pointer for a
 //      moment, as if aiming the PSP at it: Invizimals' sparks are picked up this way.
 //    - Moving it over Invizimals' sparks picks them up, with the mod's EBOOT (its pointer mailbox).
+//    - In Invizimals' Fire Assault (with the mod's EBOOT) a left click on a marker counts as the
+//      cross button, instead of slapping.
 //    - Right button, dragged: aims the camera, to look around the room. Looking back down to the
 //      card brings it back to the middle of the picture.
 //    - Left click: slaps a hand down on that spot and lifts it again, with the bang a slap on the
@@ -47,6 +49,9 @@
 //  - Number keys 1-6 (hold): a whistled note in the microphone, lowest to highest (B, C, C#, E, F,
 //    G), for Invizimals' singing captures.
 //    - Middle button, held: whistles the note whose bar is at the pointer's height, in those captures.
+//  - 7: a knock in the microphone at once, for the rhythm captures (Beatwidow, Bongorilla); a slap's
+//    bang only comes when the hand lands.
+//  - Page Up / Page Down (hold): raise or lower the PSP straight up and down, still facing the card.
 //  - "Virtual camera: shake" (hold): shakes the PSP from side to side, which charges the wall in
 //    Invizimals' blocking captures.
 // Made for Invizimals, but any camera game gets a picture.
@@ -101,6 +106,12 @@ void SetNote(int note, bool down);
 // From the middle mouse button: whistles, while down, the note whose bar in Invizimals' singing
 // captures is nearest the pointer's height.
 void Whistle(bool down);
+
+// From Page Up (+1) / Page Down (-1), 0 on release: raises or lowers the PSP straight up and down.
+void Raise(int dir);
+
+// From the 7 key: a short knock in the microphone at once, for the rhythm captures.
+void Tap();
 
 // The rate the game reads the microphone at, so the notes come out at the right pitch.
 void SetMicRate(int hz);

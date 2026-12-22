@@ -1313,6 +1313,13 @@ bool EmuScreen::key(const KeyInput &key) {
 		} else if (key.keyCode == NKCODE_EXT_MOUSEBUTTON_4 || key.keyCode == NKCODE_EXT_MOUSEBUTTON_5) {
 			VirtualCamera::SetKey(VirtualCamera::Key::SHAKE, down);
 		}
+		if (key.keyCode == NKCODE_7 || key.keyCode == NKCODE_NUMPAD_7) {
+			if (down && !(key.flags & KeyInputFlags::IS_REPEAT)) VirtualCamera::Tap();
+		} else if (key.keyCode == NKCODE_PAGE_UP) {
+			VirtualCamera::Raise(down ? 1 : 0);
+		} else if (key.keyCode == NKCODE_PAGE_DOWN) {
+			VirtualCamera::Raise(down ? -1 : 0);
+		}
 		// The number keys (top row or keypad) 1..6 hold a note in the microphone, lowest to highest.
 		if (key.keyCode >= NKCODE_1 && key.keyCode <= NKCODE_6) {
 			VirtualCamera::SetNote(key.keyCode - NKCODE_1 + 1, down);
