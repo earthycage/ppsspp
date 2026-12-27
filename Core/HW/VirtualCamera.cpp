@@ -142,14 +142,15 @@ constexpr float RAISE_SPEED = 0.06f;  // metres a second
 // When the pointer last moved over the game screen (steady clock, microseconds).
 std::atomic<int64_t> g_pointerMovedUs{ 0 };
 std::atomic<bool> g_pointerInside{ false };
-// The Invizimals mod's mailbox for the pointer (its EBOOT patch puts it at 0x81700 in the module,
-// loaded at 0x08804000, with a magic word): sparks under a moving pointer are picked up.
-constexpr uint32_t POINTER_MAILBOX = 0x08804000 + 0x81700;
+// The Invizimals mods' mailbox for the pointer (their EBOOT patches put it in the module, loaded at
+// 0x08804000, with a magic word): sparks under a moving pointer are picked up. Invizimals has it at
+// 0x81700, Shadow Zone at 0x239600; whichever holds the magic word is used.
+constexpr uint32_t POINTER_MAILBOXES[] = { 0x08804000 + 0x81700, 0x08804000 + 0x239600 };
 constexpr uint32_t POINTER_MAILBOX_MAGIC = 0x4b525053;  // 'SPRK'
 constexpr int64_t POINTER_ACTIVE_US = 1500000;
 // Its click mailbox: the mod counts up a heartbeat while it takes clicks as presses of the cross
 // button (Fire Assault's markers); left clicks then go to it as clicks instead of slapping.
-constexpr uint32_t CLICKS_SENT = POINTER_MAILBOX + 0x20, GAME_HEARTBEAT = POINTER_MAILBOX + 0x28;
+constexpr uint32_t CLICKS_SENT = 0x20, GAME_HEARTBEAT = 0x28;  // offsets in the mailbox
 std::atomic<int64_t> g_gameWantsClicksUs{ -10000000 };
 std::atomic<uint32_t> g_gameClicks{ 0 };
 std::atomic<float> g_aimX{ 0.5f }, g_aimY{ 0.5f };
@@ -1043,16 +1044,23 @@ void WorkerLoop() {
 
 // Tells the Invizimals mod where the pointer is, if its EBOOT has the mailbox (480x272 pixels).
 static void WritePointerMailbox() {
-	if (!Memory::IsValidRange(POINTER_MAILBOX, 0x30) || Memory::ReadUnchecked_U32(POINTER_MAILBOX) != POINTER_MAILBOX_MAGIC) {
+	uint32_t POINTER_MAILBOX = 0;
+	for (uint32_t a : POINTER_MAILBOXES) {
+		if (Memory::IsValidRange(a, 0x30) && Memory::ReadUnchecked_U32(a) == POINTER_MAILBOX_MAGIC) {
+			POINTER_MAILBOX = a;
+			break;
+		}
+	}
+	if (!POINTER_MAILBOX) {
 		return;
 	}
 	const bool active = g_pointerInside.load() && NowUs() - g_pointerMovedUs.load() < POINTER_ACTIVE_US;
 	Memory::WriteUnchecked_Float(g_pointerX.load() * 480.0f, POINTER_MAILBOX + 4);
 	Memory::WriteUnchecked_Float(g_pointerY.load() * 272.0f, POINTER_MAILBOX + 8);
 	Memory::WriteUnchecked_U32(active ? 1 : 0, POINTER_MAILBOX + 12);
-	Memory::WriteUnchecked_U32(g_gameClicks.load(), CLICKS_SENT);
+	Memory::WriteUnchecked_U32(g_gameClicks.load(), POINTER_MAILBOX + CLICKS_SENT);
 	static uint32_t lastBeat = 0;
-	const uint32_t beat = Memory::ReadUnchecked_U32(GAME_HEARTBEAT);
+	const uint32_t beat = Memory::ReadUnchecked_U32(POINTER_MAILBOX + GAME_HEARTBEAT);
 	if (beat != lastBeat) {
 		lastBeat = beat;
 		g_gameWantsClicksUs = NowUs();
